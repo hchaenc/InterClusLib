@@ -46,33 +46,41 @@ class ElbowMethod(ClusterEvaluationMethod):
         else:
             y_smooth = y
             
+        # Rescale both axes to [0, 1] so the result does not depend on the metric's units
+        x_n = self._rescale(x)
+        y_n = self._rescale(y_smooth)
+
         if self.second_derivative:
-            # Use second derivative method
-            # Calculate first differences
-            diffs = np.diff(y_smooth) / np.diff(x)
-            
-            # Calculate second differences
+            # Second differences of the rescaled curve; second_diffs[i] belongs to x[i + 1]
+            diffs = np.diff(y_n) / np.diff(x_n)
             second_diffs = np.diff(diffs)
-            
-            # Get index of max/min second difference
-            if np.mean(y_smooth) >= 0:  # For increasing curves, find convex knee
+
+            # A convex curve (e.g. decreasing distortion) bends most where the second difference is
+            # largest; a concave curve (e.g. increasing explained variance) where it is smallest.
+            if np.sum(second_diffs) >= 0:
                 idx = np.argmax(second_diffs) + 1
-            else:  # For decreasing curves, find concave knee
+            else:
                 idx = np.argmin(second_diffs) + 1
-                
-            self.optimal_k = int(x[idx])
         else:
-            # Use maximum curvature method
-            # Calculate curvature
-            dy_dt = np.gradient(y_smooth)
-            d2y_dt2 = np.gradient(dy_dt)
-            
-            # Calculate curvature
-            curvature = np.abs(d2y_dt2) / (1 + dy_dt**2)**1.5
-            
-            # Get index of maximum curvature
-            idx = np.argmax(curvature)
-            self.optimal_k = int(x[idx])
-            
+            # Maximum curvature  k = |y''| / (1 + y'^2)^(3/2)  of the rescaled curve
+            dy = np.gradient(y_n, x_n)
+            d2y = np.gradient(dy, x_n)
+            curvature = np.abs(d2y) / (1 + dy ** 2) ** 1.5
+
+            # The end points only have one-sided derivatives and cannot be an elbow
+            if len(curvature) >= 3:
+                idx = np.argmax(curvature[1:-1]) + 1
+            else:
+                idx = np.argmax(curvature)
+
+        self.optimal_k = int(x[idx])
+
         self.eval_results = data
         return self.optimal_k
+
+    @staticmethod
+    def _rescale(values):
+        """Linearly map values to [0, 1]; a constant series maps to all zeros."""
+        values = np.asarray(values, dtype=float)
+        span = values.max() - values.min()
+        return (values - values.min()) / span if span > 0 else np.zeros_like(values)

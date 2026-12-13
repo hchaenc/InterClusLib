@@ -1,11 +1,12 @@
 import numpy as np
-from interClusLib.metric import SIMILARITY_FUNCTIONS, DISTANCE_FUNCTIONS
+from interClusLib.evaluation._utils import resolve_metric, align_centers
 
 def davies_bouldin_index(
         data: np.ndarray,
         labels: np.ndarray,
         centers: np.ndarray,
-        metric) -> float:
+        metric,
+        is_similarity: bool = False) -> float:
     """
     Compute the Davies-Bouldin Index for a clustering solution with vectorized distance calculations.
 
@@ -20,6 +21,8 @@ def davies_bouldin_index(
         For interval data, might be shape (k, n_dims, 2).
     metric : str or callable
         Distance/similarity function name or callable.
+    is_similarity : bool, default=False
+        Only for a custom callable metric: True if it returns a similarity (used as 1 - similarity).
 
     Returns
     -------
@@ -34,20 +37,10 @@ def davies_bouldin_index(
     print("Davies-Bouldin =", dbi)
     """
     # Get distance function
-    if isinstance(metric, str):
-        if metric in SIMILARITY_FUNCTIONS:
-            distance_func = SIMILARITY_FUNCTIONS[metric]
-            is_sim = True
-        elif metric in DISTANCE_FUNCTIONS:
-            distance_func = DISTANCE_FUNCTIONS[metric]
-            is_sim = False
-        else:
-            valid_metrics = ", ".join(list(SIMILARITY_FUNCTIONS.keys()) + list(DISTANCE_FUNCTIONS.keys()))
-            raise ValueError(f"Invalid metric '{metric}'. Available options: {valid_metrics}")
-    else:
-        distance_func = metric
-        is_sim = False
+    distance_func, is_sim = resolve_metric(metric, is_similarity)
 
+    # centers[c] belongs to label c; relabel to 0..k-1 so unused labels cannot shift the pairing
+    labels, centers = align_centers(labels, centers)
     unique_labels = np.unique(labels)
     k = len(unique_labels)
 

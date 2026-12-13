@@ -404,6 +404,9 @@ class IntervalAgglomerativeClustering(AbstractIntervalClustering):
         distance_func = distance_func or self.distance_func
         linkage_method = linkage or self.linkage
 
+        # A custom callable keeps this model's similarity flag only if it is the same function
+        metric_is_sim = self.isSim if distance_func is self.distance_func else bool(kwargs.get('is_similarity', False))
+
         # Initialize results dictionary
         results = {metric: {} for metric in metrics}
 
@@ -412,7 +415,9 @@ class IntervalAgglomerativeClustering(AbstractIntervalClustering):
             self.linkage_matrix_ is not None and 
             distance_func == self.distance_func and 
             linkage_method == self.linkage and
-            self.compute_full_tree
+            self.compute_full_tree and
+            self.train_data is not None and
+            np.array_equal(np.asarray(intervals, dtype=np.float64), self.train_data)
         )
 
         if can_reuse_tree:
@@ -426,7 +431,7 @@ class IntervalAgglomerativeClustering(AbstractIntervalClustering):
                 n_clusters=min_clusters, 
                 linkage=linkage_method, 
                 distance_func=distance_func,
-                is_similarity=kwargs.get('is_similarity', self.isSim if hasattr(self, 'isSim') else None)
+                is_similarity=metric_is_sim
             )
             
             # Compute distance matrix and linkage
@@ -455,7 +460,8 @@ class IntervalAgglomerativeClustering(AbstractIntervalClustering):
                             data=intervals_data,
                             labels=labels,
                             centers=centroids,
-                            metric=distance_func
+                            metric=distance_func,
+                            is_similarity=metric_is_sim
                         )
                         results[metric_name][k] = metric_value
                     except Exception as e:

@@ -1,8 +1,8 @@
 import numpy as np
 from collections import defaultdict
-from interClusLib.metric import SIMILARITY_FUNCTIONS, DISTANCE_FUNCTIONS
+from interClusLib.evaluation._utils import resolve_metric
 
-def distortion_score(data, labels, centers, metric) -> float:
+def distortion_score(data, labels, centers, metric, is_similarity=False) -> float:
     """
     Computes the distortion score for a given clustering solution with vectorized distance calculations.
 
@@ -17,6 +17,8 @@ def distortion_score(data, labels, centers, metric) -> float:
         Shape (k, ...) array of cluster centers. For interval data, (k, d, 2).
     metric : str or callable
         Distance/similarity function name or callable.
+    is_similarity : bool, default=False
+        Only for a custom callable metric: True if it returns a similarity (used as 1 - similarity).
 
     Returns
     -------
@@ -27,19 +29,7 @@ def distortion_score(data, labels, centers, metric) -> float:
         raise ValueError("data and labels must have the same length.")
 
     # Get distance function
-    if isinstance(metric, str):
-        if metric in SIMILARITY_FUNCTIONS:
-            distance_func = SIMILARITY_FUNCTIONS[metric]
-            is_sim = True
-        elif metric in DISTANCE_FUNCTIONS:
-            distance_func = DISTANCE_FUNCTIONS[metric]
-            is_sim = False
-        else:
-            valid_metrics = ", ".join(list(SIMILARITY_FUNCTIONS.keys()) + list(DISTANCE_FUNCTIONS.keys()))
-            raise ValueError(f"Invalid metric '{metric}'. Available options: {valid_metrics}")
-    else:
-        distance_func = metric
-        is_sim = False
+    distance_func, is_sim = resolve_metric(metric, is_similarity)
 
     n_samples = len(data)
     if n_samples == 0:

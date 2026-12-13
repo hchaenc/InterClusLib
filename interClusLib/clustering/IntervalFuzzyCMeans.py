@@ -54,10 +54,6 @@ class IntervalFuzzyCMeans(AbstractIntervalClustering):
         self.tol = tol
         self.adaptive_weights = adaptive_weights
         self.random_state = random_state
-        
-        # Set random seed for reproducibility
-        if random_state is not None:
-            np.random.seed(random_state)
 
         # Clustering state
         self.U = None
@@ -67,18 +63,20 @@ class IntervalFuzzyCMeans(AbstractIntervalClustering):
         self.objective_ = None
         self.n_iter_ = 0
 
-    def _init_membership_smart(self, n_samples):
+    def _init_membership_smart(self, n_samples, rng=None):
         """
         Smart initialization of membership matrix using K-means++ style approach.
         This often leads to faster convergence than random initialization.
         """
-        U = np.random.rand(n_samples, self.n_clusters)
+        if rng is None:
+            rng = np.random.RandomState(self.random_state)
+        U = rng.rand(n_samples, self.n_clusters)
         
         # Add some structure to avoid completely random start
         # Assign higher membership to nearest samples for each cluster
         for i in range(self.n_clusters):
             # Create some preference for different regions
-            preference = np.random.randint(0, n_samples, size=n_samples // self.n_clusters)
+            preference = rng.randint(0, n_samples, size=n_samples // self.n_clusters)
             U[preference, i] *= 1.5
         
         # Normalize rows to sum to 1
@@ -166,50 +164,29 @@ class IntervalFuzzyCMeans(AbstractIntervalClustering):
         """
         n_samples, n_clusters, n_dims = distances.shape
         
-        # Compute weighted distances
+        # Squared distance to each center, summed over dimensions (with adaptive weights if enabled):
+        # D_ik = sum_j k_i^j * d_ikj^2  -- the same quantity the objective function uses.
         if self.adaptive_weights and self.k is not None:
-            # Use adaptive weights: sum over dimensions with weights k_i^j
-            weighted_distances = np.sum(self.k[None, :, :] * distances, axis=2)
+            D = np.sum(self.k[None, :, :] * distances ** 2, axis=2)
         else:
-            # Standard sum over dimensions
-            weighted_distances = np.sum(distances, axis=2)
-        
-        # Initialize membership matrix
+            D = np.sum(distances ** 2, axis=2)
+
         U = np.zeros((n_samples, n_clusters), dtype=np.float64)
-        
-        # Handle zero distances (assign full membership)
-        zero_mask = weighted_distances == 0
-        if np.any(zero_mask):
-            # For each sample with zero distance, assign full membership to first zero cluster
-            for k in range(n_samples):
-                zero_clusters = np.where(zero_mask[k, :])[0]
-                if len(zero_clusters) > 0:
-                    U[k, zero_clusters[0]] = 1.0
-                    continue
-        
-        # Compute membership for non-zero distance samples
-        non_zero_samples = ~np.any(zero_mask, axis=1)
-        
-        if np.any(non_zero_samples):
-            # Vectorized computation of membership matrix
-            # u_ik = 1 / sum_h (d_ik / d_hk)^(2/(m-1))
-            
-            exponent = 2.0 / (self.m - 1)
-            
-            # Compute ratio matrix: (n_samples, n_clusters, n_clusters)
-            # ratio[k, i, h] = d_ik / d_hk
-            distances_nz = weighted_distances[non_zero_samples, :]  # (n_nz, n_clusters)
-            
-            # Use broadcasting to compute ratios efficiently
-            ratios = distances_nz[:, :, None] / (distances_nz[:, None, :] + 1e-16)
-            
-            # Raise to power and sum over h dimension
-            powered_ratios = ratios ** exponent
-            denominators = np.sum(powered_ratios, axis=2)
-            
-            # Compute membership
-            U[non_zero_samples, :] = 1.0 / (denominators + 1e-16)
-        
+
+        # A sample that coincides with a center gets full membership in that center
+        zero_mask = D == 0
+        has_zero = np.any(zero_mask, axis=1)
+        if np.any(has_zero):
+            first_zero = np.argmax(zero_mask[has_zero], axis=1)
+            U[np.where(has_zero)[0], first_zero] = 1.0
+
+        # u_ik = 1 / sum_h (D_ik / D_hk)^(1/(m-1))   (de Carvalho 2007, IFCM / IFCMADC)
+        if np.any(~has_zero):
+            exponent = 1.0 / (self.m - 1)
+            D_nz = D[~has_zero]
+            ratios = D_nz[:, :, None] / D_nz[:, None, :]
+            U[~has_zero] = 1.0 / np.sum(ratios ** exponent, axis=2)
+
         return U
 
     def _compute_adaptive_weights(self, distances):
@@ -270,7 +247,7 @@ class IntervalFuzzyCMeans(AbstractIntervalClustering):
             raise ValueError(f"Number of samples ({n_samples}) must be >= n_clusters ({self.n_clusters})")
         
         # Initialize membership matrix
-        self.U = self._init_membership_smart(n_samples)
+        self.U = self._init_membership_smart(n_samples, rng=np.random.RandomState(self.random_state))
         
         # Initialize adaptive weights if needed
         if self.adaptive_weights:
@@ -423,9 +400,9 @@ class IntervalFuzzyCMeans(AbstractIntervalClustering):
         tol = tol or self.tol
         adaptive_weights = adaptive_weights if adaptive_weights is not None else self.adaptive_weights
         
-        if random_state is not None:
-            np.random.seed(random_state)
         
+        # A custom callable keeps this model's similarity flag only if it is the same function
+        metric_is_sim = self.isSim if distance_func is self.distance_func else bool(kwargs.get('is_similarity', False))
         results = {metric: {} for metric in metrics}
         
         print(f"Computing metrics for k={min_clusters} to {max_clusters} with {n_init} initializations each...")
@@ -446,8 +423,8 @@ class IntervalFuzzyCMeans(AbstractIntervalClustering):
                         tol=tol,
                         adaptive_weights=adaptive_weights,
                         distance_func=distance_func,
-                        is_similarity=self.isSim if hasattr(self, 'isSim') else None,
-                        random_state=random_state + init if random_state else None
+                        is_similarity=metric_is_sim,
+                        random_state=random_state + init if random_state is not None else None
                     )
                     
                     model.fit(intervals)
@@ -474,7 +451,8 @@ class IntervalFuzzyCMeans(AbstractIntervalClustering):
                         data=intervals,
                         labels=labels,
                         centers=centroids,
-                        metric=distance_func
+                        metric=distance_func,
+                        is_similarity=metric_is_sim
                     )
                     results[metric_name][k] = metric_value
                 except Exception as e:

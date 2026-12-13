@@ -1,12 +1,13 @@
 import numpy as np
 from collections import defaultdict
-from interClusLib.metric import SIMILARITY_FUNCTIONS, DISTANCE_FUNCTIONS
+from interClusLib.evaluation._utils import resolve_metric, align_centers
 
 def calinski_harabasz_index(
         data: np.ndarray,
         labels: np.ndarray,
         centers: np.ndarray,
         metric,
+        is_similarity: bool = False,
     ) -> float:
     """
     Compute the Calinski-Harabasz (CH) Index for a given clustering with vectorized distance calculations.
@@ -22,6 +23,8 @@ def calinski_harabasz_index(
         E.g. for interval data => shape(k, n_dims,2).
     metric : str or callable
         Distance/similarity function name or callable.
+    is_similarity : bool, default=False
+        Only for a custom callable metric: True if it returns a similarity (used as 1 - similarity).
 
     Returns
     -------
@@ -45,22 +48,12 @@ def calinski_harabasz_index(
         raise ValueError("data and labels must have the same length.")
 
     # Get distance function
-    if isinstance(metric, str):
-        if metric in SIMILARITY_FUNCTIONS:
-            distance_func = SIMILARITY_FUNCTIONS[metric]
-            is_sim = True
-        elif metric in DISTANCE_FUNCTIONS:
-            distance_func = DISTANCE_FUNCTIONS[metric]
-            is_sim = False
-        else:
-            valid_metrics = ", ".join(list(SIMILARITY_FUNCTIONS.keys()) + list(DISTANCE_FUNCTIONS.keys()))
-            raise ValueError(f"Invalid metric '{metric}'. Available options: {valid_metrics}")
-    else:
-        distance_func = metric
-        is_sim = False
+    distance_func, is_sim = resolve_metric(metric, is_similarity)
 
     # Basic definitions
     n_samples = len(data)
+    # centers[c] belongs to label c; relabel to 0..k-1 so unused labels cannot shift the pairing
+    labels, centers = align_centers(labels, centers)
     unique_labels = np.unique(labels)
     k = len(unique_labels)
     

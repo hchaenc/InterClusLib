@@ -1,7 +1,7 @@
 import numpy as np
-from interClusLib.metric import SIMILARITY_FUNCTIONS, DISTANCE_FUNCTIONS
+from interClusLib.evaluation._utils import resolve_metric
 
-def silhouette_score(data, labels, metric, centers=None) -> float:
+def silhouette_score(data, labels, metric, centers=None, is_similarity=False) -> float:
     """
     Computes the silhouette score for a given clustering solution with vectorized distance calculations.
 
@@ -13,10 +13,9 @@ def silhouette_score(data, labels, metric, centers=None) -> float:
     labels : np.ndarray
         Shape (N,). The cluster label for each sample.
     metric : str or callable
-        A function (a, b) -> float, returning the distance between two samples.
-        If is_similarity=True, we interpret 'distance_func' as similarity 
-        and do distance = 1 - similarity inside. But typically you just
-        pass in a true distance function.
+        Distance/similarity function name, or a function (a, b) -> float.
+    is_similarity : bool, default=False
+        Only for a custom callable metric: True if it returns a similarity (used as 1 - similarity).
     centers : np.ndarray, optional
         Cluster centers (not used in silhouette but kept for compatibility).
 
@@ -49,19 +48,7 @@ def silhouette_score(data, labels, metric, centers=None) -> float:
         return 0.0  # Only one sample
 
     # Get distance function
-    if isinstance(metric, str):
-        if metric in SIMILARITY_FUNCTIONS:
-            distance_func = SIMILARITY_FUNCTIONS[metric]
-            is_sim = True
-        elif metric in DISTANCE_FUNCTIONS:
-            distance_func = DISTANCE_FUNCTIONS[metric]
-            is_sim = False
-        else:
-            valid_metrics = ", ".join(list(SIMILARITY_FUNCTIONS.keys()) + list(DISTANCE_FUNCTIONS.keys()))
-            raise ValueError(f"Invalid metric '{metric}'. Available options: {valid_metrics}")
-    else:
-        distance_func = metric
-        is_sim = False  # Assume distance by default for custom functions
+    distance_func, is_sim = resolve_metric(metric, is_similarity)
 
     # Try vectorized distance computation first
     try:
@@ -73,67 +60,42 @@ def silhouette_score(data, labels, metric, centers=None) -> float:
 
 def _silhouette_score_vectorized(data, labels, distance_func, is_sim, unique_labels):
     """
-    Vectorized silhouette computation using full distance matrix.
+    Vectorized silhouette computation using the full distance matrix.
+
+    a(i) is the mean distance to the *other* members of i's cluster, b(i) the smallest mean distance
+    to another cluster, s(i) = (b - a) / max(a, b), and s(i) = 0 for a sample alone in its cluster
+    (Rousseeuw, 1987; same convention as scikit-learn).
     """
     n_samples = len(data)
-    
-    # Compute full distance matrix
+
     distance_matrix = distance_func(data, data)
-    
     if is_sim:
         distance_matrix = 1.0 - distance_matrix
-    
+
     # Ensure diagonal is zero and matrix is symmetric
     np.fill_diagonal(distance_matrix, 0.0)
     distance_matrix = (distance_matrix + distance_matrix.T) / 2.0
-    
-    # Build cluster membership arrays
-    cluster_masks = {}
-    cluster_sizes = {}
-    
-    for label in unique_labels:
-        mask = labels == label
-        cluster_masks[label] = mask
-        cluster_sizes[label] = np.sum(mask)
-    
-    silhouette_vals = np.zeros(n_samples)
-    
-    for i in range(n_samples):
-        current_label = labels[i]
-        current_mask = cluster_masks[current_label]
-        
-        # Compute a(i) - average distance within cluster
-        if cluster_sizes[current_label] > 1:
-            # Get distances to same cluster (excluding self)
-            same_cluster_dists = distance_matrix[i, current_mask]
-            # Remove self-distance (should be 0)
-            same_cluster_dists = same_cluster_dists[same_cluster_dists > 0]
-            a_i = np.mean(same_cluster_dists) if len(same_cluster_dists) > 0 else 0.0
-        else:
-            a_i = 0.0
-        
-        # Compute b(i) - minimum average distance to other clusters
-        b_candidates = []
-        for other_label in unique_labels:
-            if other_label == current_label:
-                continue
-            
-            other_mask = cluster_masks[other_label]
-            if cluster_sizes[other_label] > 0:
-                other_cluster_dists = distance_matrix[i, other_mask]
-                avg_dist = np.mean(other_cluster_dists)
-                b_candidates.append(avg_dist)
-        
-        b_i = min(b_candidates) if b_candidates else 0.0
-        
-        # Compute silhouette value
-        max_ab = max(a_i, b_i)
-        if max_ab > 1e-15:
-            silhouette_vals[i] = (b_i - a_i) / max_ab
-        else:
-            silhouette_vals[i] = 0.0
-    
-    return np.mean(silhouette_vals)
+
+    label_idx = np.searchsorted(unique_labels, labels)
+    one_hot = np.zeros((n_samples, len(unique_labels)))
+    one_hot[np.arange(n_samples), label_idx] = 1.0
+
+    sums = distance_matrix @ one_hot          # (n_samples, n_clusters): summed distance to each cluster
+    sizes = one_hot.sum(axis=0)               # (n_clusters,)
+    own_size = sizes[label_idx]
+
+    # The diagonal is zero, so the own-cluster sum already excludes the sample itself
+    a = sums[np.arange(n_samples), label_idx] / np.maximum(own_size - 1, 1)
+
+    mean_to_cluster = sums / sizes
+    mean_to_cluster[np.arange(n_samples), label_idx] = np.inf
+    b = mean_to_cluster.min(axis=1)
+
+    max_ab = np.maximum(a, b)
+    silhouette_vals = np.divide(b - a, max_ab, out=np.zeros(n_samples), where=max_ab > 1e-15)
+    silhouette_vals[own_size == 1] = 0.0
+
+    return float(np.mean(silhouette_vals))
 
 
 def _silhouette_score_pairwise(data, labels, distance_func, is_sim, unique_labels):
@@ -186,9 +148,9 @@ def _silhouette_score_pairwise(data, labels, distance_func, is_sim, unique_label
         
         b_i = min(b_candidates) if b_candidates else 0.0
         
-        # Compute silhouette value
+        # Compute silhouette value (0 for a sample alone in its cluster)
         max_ab = max(a_i, b_i)
-        if max_ab > 1e-15:
+        if len(current_cluster_indices) > 1 and max_ab > 1e-15:
             silhouette_vals[i] = (b_i - a_i) / max_ab
         else:
             silhouette_vals[i] = 0.0

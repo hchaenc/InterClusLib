@@ -18,6 +18,8 @@ class IntervalKMeans(AbstractIntervalClustering):
         Tolerance for convergence.
     distance_func : str or callable, default='euclidean'
         Distance function name or custom function.
+    is_similarity : bool, default=False
+        Only for a custom callable: True if it returns a similarity rather than a distance.
     init : str, default='k-means++'
         Initialization method ('random' or 'k-means++').
     n_init : int, default=10
@@ -27,9 +29,9 @@ class IntervalKMeans(AbstractIntervalClustering):
     """
 
     def __init__(self, n_clusters=3, max_iter=100, tol=1e-4, distance_func='euclidean', 
-                 init='k-means++', n_init=10, random_state=42):
+                 init='k-means++', n_init=10, random_state=42, is_similarity=False):
         # Call parent class constructor
-        super().__init__(n_clusters=n_clusters, distance_func=distance_func)
+        super().__init__(n_clusters=n_clusters, distance_func=distance_func, is_similarity=is_similarity)
         
         self.max_iter = max_iter
         self.tol = tol
@@ -446,6 +448,9 @@ class IntervalKMeans(AbstractIntervalClustering):
             else self.random_state
         )
         
+        # A custom callable keeps this model's similarity flag only if it is the same function
+        metric_is_sim = self.isSim if distance_func is self.distance_func else False
+
         # Initialize results dictionary
         results = {metric: {} for metric in metrics}
         
@@ -461,7 +466,8 @@ class IntervalKMeans(AbstractIntervalClustering):
                     distance_func=distance_func,
                     init=self.init,
                     n_init=n_init,
-                    random_state=random_state
+                    random_state=random_state,
+                    is_similarity=metric_is_sim
                 )
                 model.fit(intervals)
                 
@@ -473,7 +479,8 @@ class IntervalKMeans(AbstractIntervalClustering):
                             data=intervals,
                             labels=model.labels_,
                             centers=model.centroids_,
-                            metric=distance_func
+                            metric=distance_func,
+                            is_similarity=metric_is_sim
                         )
                         results[metric][k] = metric_value
                     except Exception as e:
@@ -507,7 +514,8 @@ class IntervalKMeans(AbstractIntervalClustering):
             distance_func=self.distance_func,
             init=self.init,
             n_init=self.n_init,
-            random_state=self.random_state
+            random_state=self.random_state,
+            is_similarity=self.isSim
         )
         model.fit(data)
         return model.labels_, model.centroids_

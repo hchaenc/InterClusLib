@@ -1,5 +1,23 @@
 import numpy as np
 
+
+def _safe_ratio(numerator, denominator, fallback):
+    """
+    numerator / denominator where denominator > 0, otherwise ``fallback``.
+
+    Avoids the divide-by-zero warnings that ``np.where(d > 0, n / d, ...)`` produces, because
+    np.where evaluates both branches.
+    """
+    numerator, denominator, fallback = np.broadcast_arrays(numerator, denominator, fallback)
+    out = np.array(fallback, dtype=np.float64)
+    np.divide(numerator, denominator, out=out, where=denominator > 0)
+    return out
+
+
+def _point_in(point_lower, lower, upper):
+    """1.0 where the point lies inside [lower, upper], else 0.0 (used for degenerate intervals)."""
+    return ((lower <= point_lower) & (point_lower <= upper)).astype(np.float64)
+
 def jaccard_similarity(interval1, interval2):
     """
     Calculate the Jaccard similarity between two intervals (1D or multi-D).
@@ -44,7 +62,7 @@ def jaccard_similarity(interval1, interval2):
         union = length_a + length_b - intersection
         
         # Compute Jaccard similarity per dimension; set to 0 when union is 0
-        sim = np.where(union > 0, intersection / union, 0.0)
+        sim = _safe_ratio(intersection, union, (lower_a == lower_b).astype(np.float64))
         
         # Return the average similarity across dimensions
         return sim.mean()
@@ -71,7 +89,7 @@ def jaccard_similarity(interval1, interval2):
     union = length_a + length_b - intersection
     
     # Compute Jaccard similarity per dimension
-    sim_per_dim = np.where(union > 0, intersection / union, 0.0)
+    sim_per_dim = _safe_ratio(intersection, union, (lower_a == lower_b).astype(np.float64))
     
     # Average across dimensions: (n_samples1, n_samples2)
     similarities = np.mean(sim_per_dim, axis=2)
@@ -130,7 +148,7 @@ def dice_similarity(interval1, interval2):
         sum_lengths = length_a + length_b
         
         # Compute Dice similarity per dimension; set to 0 where sum_lengths is 0
-        sim = np.where(sum_lengths > 0, 2 * intersection / sum_lengths, 0.0)
+        sim = _safe_ratio(2 * intersection, sum_lengths, (lower_a == lower_b).astype(np.float64))
         
         # Return the average similarity across dimensions
         return sim.mean()
@@ -157,7 +175,7 @@ def dice_similarity(interval1, interval2):
     sum_lengths = length_a + length_b
     
     # Compute Dice similarity per dimension
-    sim_per_dim = np.where(sum_lengths > 0, 2 * intersection / sum_lengths, 0.0)
+    sim_per_dim = _safe_ratio(2 * intersection, sum_lengths, (lower_a == lower_b).astype(np.float64))
     
     # Average across dimensions: (n_samples1, n_samples2)
     similarities = np.mean(sim_per_dim, axis=2)
@@ -223,8 +241,8 @@ def bidirectional_similarity_min(interval1, interval2):
         denom_b_a = intersection + non_overlap_b_a
         
         # Compute directional subset similarities; set to 0 where denominator is zero
-        rec_a_b = np.where(denom_a_b > 0, intersection / denom_a_b, 0.0)
-        rec_b_a = np.where(denom_b_a > 0, intersection / denom_b_a, 0.0)
+        rec_a_b = _safe_ratio(intersection, denom_a_b, _point_in(lower_a, lower_b, upper_b))
+        rec_b_a = _safe_ratio(intersection, denom_b_a, _point_in(lower_b, lower_a, upper_a))
         
         # Minimum bidirectional similarity per dimension
         sim = np.minimum(rec_a_b, rec_b_a)
@@ -261,8 +279,8 @@ def bidirectional_similarity_min(interval1, interval2):
     denom_b_a = intersection + non_overlap_b_a
     
     # Compute directional subset similarities
-    rec_a_b = np.where(denom_a_b > 0, intersection / denom_a_b, 0.0)
-    rec_b_a = np.where(denom_b_a > 0, intersection / denom_b_a, 0.0)
+    rec_a_b = _safe_ratio(intersection, denom_a_b, _point_in(lower_a, lower_b, upper_b))
+    rec_b_a = _safe_ratio(intersection, denom_b_a, _point_in(lower_b, lower_a, upper_a))
     
     # Minimum bidirectional similarity per dimension
     sim_per_dim = np.minimum(rec_a_b, rec_b_a)
@@ -331,8 +349,8 @@ def bidirectional_similarity_prod(interval1, interval2):
         denom_b_a = intersection + non_overlap_b_a
         
         # Compute directional subset similarities; set to 0 where denominator is zero
-        rec_a_b = np.where(denom_a_b > 0, intersection / denom_a_b, 0.0)
-        rec_b_a = np.where(denom_b_a > 0, intersection / denom_b_a, 0.0)
+        rec_a_b = _safe_ratio(intersection, denom_a_b, _point_in(lower_a, lower_b, upper_b))
+        rec_b_a = _safe_ratio(intersection, denom_b_a, _point_in(lower_b, lower_a, upper_a))
         
         # Compute product similarity per dimension
         sim = rec_a_b * rec_b_a
@@ -369,8 +387,8 @@ def bidirectional_similarity_prod(interval1, interval2):
     denom_b_a = intersection + non_overlap_b_a
     
     # Compute directional subset similarities
-    rec_a_b = np.where(denom_a_b > 0, intersection / denom_a_b, 0.0)
-    rec_b_a = np.where(denom_b_a > 0, intersection / denom_b_a, 0.0)
+    rec_a_b = _safe_ratio(intersection, denom_a_b, _point_in(lower_a, lower_b, upper_b))
+    rec_b_a = _safe_ratio(intersection, denom_b_a, _point_in(lower_b, lower_a, upper_a))
     
     # Compute product similarity per dimension
     sim_per_dim = rec_a_b * rec_b_a
@@ -437,12 +455,11 @@ def hedjazi_similarity(interval1, interval2):
         # Compute overall domain span for each dimension
         domain = np.maximum(upper_a, upper_b) - np.minimum(lower_a, lower_b)
         
-        # Calculate marginal similarity per dimension; guard against zero division
-        sim = np.where(
-            (union > 0) & (domain > 0),
-            0.5 * (intersection / union + 1 - distance / domain),
-            0.0
-        )
+        # Marginal similarity per dimension. Two points: overlap term is 1 for the same point, else 0;
+        # a zero domain only happens for the same point, where the gap term is 0.
+        overlap = _safe_ratio(intersection, union, (lower_a == lower_b).astype(np.float64))
+        gap = _safe_ratio(distance, domain, 0.0)
+        sim = 0.5 * (overlap + 1 - gap)
         
         # Return the average similarity across all dimensions
         return sim.mean()
@@ -474,12 +491,11 @@ def hedjazi_similarity(interval1, interval2):
     # Compute overall domain span for each dimension
     domain = np.maximum(upper_a, upper_b) - np.minimum(lower_a, lower_b)
     
-    # Calculate marginal similarity per dimension; guard against zero division
-    sim_per_dim = np.where(
-        (union > 0) & (domain > 0),
-        0.5 * (intersection / union + 1 - distance / domain),
-        0.0
-    )
+    # Marginal similarity per dimension. Two points: overlap term is 1 for the same point, else 0;
+    # a zero domain only happens for the same point, where the gap term is 0.
+    overlap = _safe_ratio(intersection, union, (lower_a == lower_b).astype(np.float64))
+    gap = _safe_ratio(distance, domain, 0.0)
+    sim_per_dim = 0.5 * (overlap + 1 - gap)
     
     # Average across dimensions: (n_samples1, n_samples2)
     similarities = np.mean(sim_per_dim, axis=2)

@@ -1,10 +1,10 @@
 import numpy as np
 from collections import defaultdict
-from interClusLib.metric import SIMILARITY_FUNCTIONS, DISTANCE_FUNCTIONS
+from interClusLib.evaluation._utils import resolve_metric
 
 def dunn_index(data: np.ndarray,
                 labels: np.ndarray,
-                metric, centers=None) -> float:
+                metric, centers=None, is_similarity: bool = False) -> float:
     """
     Computes the Dunn Index for clustering with vectorized distance calculations.
     
@@ -17,6 +17,8 @@ def dunn_index(data: np.ndarray,
         Shape (N,). Each sample's cluster label.
     metric : str or callable
         Distance/similarity function name or callable.
+    is_similarity : bool, default=False
+        Only for a custom callable metric: True if it returns a similarity (used as 1 - similarity).
     centers : np.ndarray, optional
         Cluster centers (not used in Dunn but kept for compatibility).
     
@@ -38,19 +40,7 @@ def dunn_index(data: np.ndarray,
         raise ValueError("data and labels must have same length.")
     
     # Get distance function
-    if isinstance(metric, str):
-        if metric in SIMILARITY_FUNCTIONS:
-            distance_func = SIMILARITY_FUNCTIONS[metric]
-            is_sim = True
-        elif metric in DISTANCE_FUNCTIONS:
-            distance_func = DISTANCE_FUNCTIONS[metric]
-            is_sim = False
-        else:
-            valid_metrics = ", ".join(list(SIMILARITY_FUNCTIONS.keys()) + list(DISTANCE_FUNCTIONS.keys()))
-            raise ValueError(f"Invalid metric '{metric}'. Available options: {valid_metrics}")
-    else:
-        distance_func = metric
-        is_sim = False
+    distance_func, is_sim = resolve_metric(metric, is_similarity)
 
     unique_labels = np.unique(labels)
     
