@@ -31,19 +31,46 @@ class IntervalKMeans(AbstractIntervalClustering):
         Number of time the k-means algorithm will be run with different centroid seeds.
     random_state : int or RandomState, default=42
         Random seed or RandomState for initialization.
+    center : {'auto', 'mean', 'median'}, default='auto'
+        How a cluster center is computed from its samples.
+
+        - 'mean': mean of the lower bounds and mean of the upper bounds. Exact for 'euclidean'
+          (minimizes the sum of squared distances).
+        - 'median': exact for 'hausdorff' and 'manhattan', which are L1 distances: for 'hausdorff'
+          the median midpoint and median half-width, for any other measure the median lower and
+          median upper bound. The algorithm then minimizes the sum of (unsquared) distances,
+          as in Chavent & Lechevallier (2002) and de Souza & de Carvalho (2004).
+        - 'auto': 'median' for 'hausdorff' and 'manhattan', 'mean' otherwise.
+
+    Attributes
+    ----------
+    labels_ : ndarray of shape (n_samples,)
+    centroids_ : ndarray of shape (n_clusters, n_dims, 2)
+    inertia_ : float
+        Sum of squared distances of the samples to their centers.
+    objective_ : float
+        The criterion the algorithm minimizes, used to pick the best of the ``n_init`` runs:
+        equal to ``inertia_`` for mean centers, and the sum of (unsquared) distances for median centers.
 
     Notes
     -----
-    Cluster centers are always updated as the mean of the lower bounds and of the upper bounds.
-    That is the exact minimizer only for ``distance_func='euclidean'``. With other distances or with
-    similarities, samples are assigned using the chosen measure but the center update is an
-    approximation, and the objective can increase between iterations.
+    With ``center='auto'``, the center update is exact for 'euclidean', 'hausdorff' and 'manhattan',
+    so the objective never increases between iterations. For other distances and for similarities
+    the mean center is an approximation and the objective can increase; use IntervalKMedoids for
+    an exact method with any measure.
     """
 
     def __init__(self, n_clusters=3, max_iter=100, tol=1e-4, distance_func='euclidean', 
-                 init='k-means++', n_init=10, random_state=42, is_similarity=False):
+                 init='k-means++', n_init=10, random_state=42, is_similarity=False, center='auto'):
         # Call parent class constructor
         super().__init__(n_clusters=n_clusters, distance_func=distance_func, is_similarity=is_similarity)
+
+        if center not in ('auto', 'mean', 'median'):
+            raise ValueError(f"center must be 'auto', 'mean' or 'median', got {center!r}")
+        self.center = center
+        if center == 'auto':
+            center = 'median' if distance_func in ('hausdorff', 'manhattan') else 'mean'
+        self._center_kind = center
         
         self.max_iter = max_iter
         self.tol = tol
@@ -154,8 +181,16 @@ class IntervalKMeans(AbstractIntervalClustering):
         if len(intervals_in_cluster) == 0:
             # Return zero centroid if cluster is empty
             return np.zeros((intervals_in_cluster.shape[1], intervals_in_cluster.shape[2]))
-        # Mean of lower bounds, mean of upper bounds dimension-wise
-        return np.mean(intervals_in_cluster, axis=0)
+        if self._center_kind == 'mean':
+            # Mean of lower bounds, mean of upper bounds dimension-wise
+            return np.mean(intervals_in_cluster, axis=0)
+        if self.distance_func == 'hausdorff':
+            # Hausdorff = |Δmidpoint| + |Δhalf-width| per dimension, minimized by the medians
+            mid = np.median(intervals_in_cluster.mean(axis=2), axis=0)
+            half = np.median((intervals_in_cluster[..., 1] - intervals_in_cluster[..., 0]) / 2, axis=0)
+            return np.stack([mid - half, mid + half], axis=-1)
+        # L1 on the bounds is minimized by the bound-wise median (lower <= upper is preserved)
+        return np.median(intervals_in_cluster, axis=0)
     
     def _assign_clusters(self, intervals, centroids):
         """
@@ -196,6 +231,12 @@ class IntervalKMeans(AbstractIntervalClustering):
         """
         dist = distance_matrix(self.distance_function, intervals, centroids, self.isSim)
         return float(np.sum(dist[np.arange(len(intervals)), labels] ** 2))
+
+    def _compute_objective(self, intervals, labels, centroids):
+        """Criterion minimized by the algorithm: sum of squared distances (mean) or of distances (median)."""
+        dist = distance_matrix(self.distance_function, intervals, centroids, self.isSim)
+        own = dist[np.arange(len(intervals)), labels]
+        return float(np.sum(own ** 2)) if self._center_kind == 'mean' else float(np.sum(own))
 
     def _fit_single(self, intervals):
         """
@@ -240,10 +281,12 @@ class IntervalKMeans(AbstractIntervalClustering):
             if centroid_shift < self.tol:
                 break
 
-        # Compute final inertia
+        # Assignment that matches the final centers, then the criteria
+        labels = self._assign_clusters(intervals, centroids)
         inertia = self._compute_inertia(intervals, labels, centroids)
+        objective = self._compute_objective(intervals, labels, centroids)
         
-        return labels, centroids, inertia, iteration + 1
+        return labels, centroids, inertia, objective, iteration + 1
     
     def fit(self, intervals):
         """
@@ -264,6 +307,7 @@ class IntervalKMeans(AbstractIntervalClustering):
         if intervals.shape[0] < self.n_clusters:
             raise ValueError(f"Number of samples ({intervals.shape[0]}) must be >= n_clusters ({self.n_clusters})")
         
+        best_objective = np.inf
         best_inertia = np.inf
         best_labels = None
         best_centroids = None
@@ -276,12 +320,13 @@ class IntervalKMeans(AbstractIntervalClustering):
                 original_state = self.random_state.get_state()
                 self.random_state.seed(self.random_state.randint(0, 2**31) + init_run)
                 
-                labels, centroids, inertia, n_iter = self._fit_single(intervals)
+                labels, centroids, inertia, objective, n_iter = self._fit_single(intervals)
                 
                 # Restore random state
                 self.random_state.set_state(original_state)
                 
-                if inertia < best_inertia:
+                if objective < best_objective:
+                    best_objective = objective
                     best_inertia = inertia
                     best_labels = labels
                     best_centroids = centroids
@@ -299,6 +344,7 @@ class IntervalKMeans(AbstractIntervalClustering):
         self.centroids_ = best_centroids
         self.labels_ = best_labels
         self.inertia_ = best_inertia
+        self.objective_ = best_objective
         self.n_iter_ = best_n_iter
         
         return self
@@ -408,7 +454,8 @@ class IntervalKMeans(AbstractIntervalClustering):
                     init=self.init,
                     n_init=n_init,
                     random_state=random_state,
-                    is_similarity=metric_is_sim
+                    is_similarity=metric_is_sim,
+                    center=self.center
                 )
                 model.fit(intervals)
                 
@@ -456,7 +503,8 @@ class IntervalKMeans(AbstractIntervalClustering):
             init=self.init,
             n_init=self.n_init,
             random_state=self.random_state,
-            is_similarity=self.isSim
+            is_similarity=self.isSim,
+            center=self.center
         )
         model.fit(data)
         return model.labels_, model.centroids_

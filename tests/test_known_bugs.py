@@ -176,3 +176,40 @@ def test_metric_errors_are_warnings(monkeypatch):
         res = IntervalKMeans(n_init=1, random_state=0).compute_metrics_for_k_range(
             blobs(n=60), min_clusters=2, max_clusters=2, metrics=["silhouette", "distortion"])
     assert 2 in res["distortion"] and 2 not in res["silhouette"]
+
+
+# ---------------------------------------------------------------- exact K-Means centers
+@pytest.mark.parametrize("name", ["hausdorff", "manhattan"])
+def test_median_centers_never_increase_objective(name):
+    from interClusLib.clustering import IntervalKMeans
+    for seed in range(5):
+        X = blobs(n=120, k=4, seed=seed)
+        m = IntervalKMeans(n_clusters=4, n_init=1, distance_func=name, random_state=seed)
+        assert m._center_kind == "median"
+        C = m._init_centroids(X)
+        prev = np.inf
+        for _ in range(20):
+            lab = m._assign_clusters(X, C)
+            obj = m._compute_objective(X, lab, C)
+            assert obj <= prev + 1e-9
+            prev = obj
+            C = np.stack([m._compute_centroid(X[lab == j]) if (lab == j).any() else C[j] for j in range(4)])
+
+
+def test_median_center_formulas():
+    from interClusLib.clustering import IntervalKMeans
+    X = np.array([[[0.0, 2.0]], [[1.0, 5.0]], [[10.0, 11.0]]])
+    haus = IntervalKMeans(n_clusters=1, distance_func="hausdorff")._compute_centroid(X)
+    np.testing.assert_allclose(haus, [[3.0 - 1.0, 3.0 + 1.0]])     # median midpoint 3, median half-width 1
+    manh = IntervalKMeans(n_clusters=1, distance_func="manhattan")._compute_centroid(X)
+    np.testing.assert_allclose(manh, [[1.0, 5.0]])                 # median lower, median upper
+    mean = IntervalKMeans(n_clusters=1, distance_func="hausdorff", center="mean")._compute_centroid(X)
+    np.testing.assert_allclose(mean, X.mean(axis=0))
+
+
+def test_kmeans_labels_match_final_centroids():
+    from interClusLib.clustering import IntervalKMeans
+    for seed in range(5):
+        X = blobs(n=150, k=4, seed=seed)
+        m = IntervalKMeans(n_clusters=4, distance_func="jaccard", random_state=seed).fit(X)
+        np.testing.assert_array_equal(m.predict(X), m.labels_)

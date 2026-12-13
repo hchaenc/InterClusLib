@@ -143,7 +143,7 @@ class AbstractIntervalVisualization(ABC):
         :param cmap_name: Colormap name
         :return: List of colors
         """
-        colors = plt.cm.get_cmap(cmap_name, n_clusters)
+        colors = plt.get_cmap(cmap_name).resampled(n_clusters)
         return [colors(i) for i in range(n_clusters)]
     
     @staticmethod

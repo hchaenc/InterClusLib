@@ -3,6 +3,9 @@ from .Interval3d import Interval3d
 from .IntervalParallelCoordinates import IntervalParallelCoordinates
 from .IntervalRadarChart import IntervalRadarChart
 from .Dendrogram import Dendrogram
+from .IntervalMidpointWidth import IntervalMidpointWidth
+from .FuzzyMembershipPlot import FuzzyMembershipPlot
 from .AbstractIntervalVisualization import AbstractIntervalVisualization
 
-__all__ = ['Interval2d', 'Interval3d', 'IntervalParallelCoordinates', 'IntervalRadarChart','Dendrogram','AbstractIntervalVisualization']
+__all__ = ['Interval2d', 'Interval3d', 'IntervalParallelCoordinates', 'IntervalRadarChart','Dendrogram','AbstractIntervalVisualization',
+           'IntervalMidpointWidth', 'FuzzyMembershipPlot']

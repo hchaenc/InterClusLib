@@ -9,16 +9,25 @@ Available algorithms:
 - IntervalKMeans: K-means clustering adapted for interval data
 - IntervalFuzzyCMeans: Fuzzy C-means clustering for interval data
 - IntervalAgglomerativeClustering: Agglomerative hierarchical clustering for interval data
+- IntervalKMedoids: K-medoids (PAM) clustering, exact for any distance or similarity
+- IntervalGaussianMixture: Gaussian model-based clustering on MidPoint / LogRange (Brito et al., 2015)
+- IntervalSpectralClustering: spectral clustering from an interval similarity or distance
 """
 
 from .IntervalKMeans import IntervalKMeans
 from .IntervalFuzzyCMeans import IntervalFuzzyCMeans
 from .IntervalAgglomerativeClustering import IntervalAgglomerativeClustering
+from .IntervalKMedoids import IntervalKMedoids
+from .IntervalGaussianMixture import IntervalGaussianMixture
+from .IntervalSpectralClustering import IntervalSpectralClustering
 from .AbstractIntervalClustering import AbstractIntervalClustering
 
 __all__ = [
     'IntervalKMeans',
     'IntervalFuzzyCMeans',
     'IntervalAgglomerativeClustering',
+    'IntervalKMedoids',
+    'IntervalGaussianMixture',
+    'IntervalSpectralClustering',
     'AbstractIntervalClustering'
 ]

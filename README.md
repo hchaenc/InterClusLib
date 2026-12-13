@@ -4,12 +4,12 @@ InterClusLib is a Python library for clustering and visualizing interval-valued 
 
 ## Features
 
-- Clustering algorithms for interval data: K-Means, Fuzzy C-Means (with optional adaptive weights) and agglomerative hierarchical clustering
+- Clustering algorithms for interval data: K-Means (with exact centers for Euclidean, Hausdorff and Manhattan distances), K-Medoids, Fuzzy C-Means (with optional adaptive weights), Gaussian model-based clustering, spectral clustering and agglomerative hierarchical clustering
 - Preprocessing: handling of inverted intervals (lower > upper), missing-value imputation, normalization
 - Interval distances (Hausdorff, Euclidean, Manhattan, Chebyshev, cosine) and similarities (Jaccard, Dice, bidirectional, Hedjazi)
 - Evaluation indices: distortion, silhouette, Calinski-Harabasz, Davies-Bouldin, Dunn
 - Choosing the number of clusters: Elbow method, L method, Gap statistic
-- Visualization: 2D/3D interval plots, parallel coordinates, radar charts, dendrograms, heat maps
+- Visualization: 2D/3D interval plots, midpoint-width plots, parallel coordinates, radar charts, fuzzy membership plots, dendrograms, heat maps
 
 ## Installation
 
@@ -113,6 +113,24 @@ centers = kmeans.centroids_          # shape (n_clusters, n_dims, 2)
 new_labels = kmeans.predict(X[:5])
 ```
 
+`center` controls how a cluster center is computed: `"mean"` (mean lower and upper bound), `"median"`, or `"auto"` (default), which uses the median for `"hausdorff"` and `"manhattan"` and the mean otherwise. See [Cluster centers](#cluster-centers) below.
+
+#### Interval K-Medoids
+
+```python
+from interClusLib.clustering import IntervalKMedoids
+
+kmed = IntervalKMedoids(n_clusters=4, distance_func="jaccard", method="pam", n_init=3, random_state=0)
+kmed.fit(X)
+
+print(kmed.labels_)
+print(kmed.medoid_indices_)          # the samples that represent the clusters
+centers = kmed.centroids_            # the medoid intervals, shape (n_clusters, n_dims, 2)
+print(kmed.inertia_)                 # sum of distances to the medoids (the minimized objective)
+```
+
+Each cluster is represented by one of its own samples, so no "average interval" is needed and the method is exact for every distance and similarity. `method="pam"` (default) uses the PAM swap search; `method="alternate"` is faster but finds worse solutions more often. The full distance matrix is computed once, so memory grows with the square of the number of samples.
+
 #### Interval Fuzzy C-Means
 
 ```python
@@ -128,6 +146,55 @@ centers = fcm.centroids_
 
 With `adaptive_weights=True`, each dimension gets a weight that is learned during fitting (de Carvalho, 2007).
 
+#### Gaussian model-based clustering
+
+```python
+from interClusLib.clustering import IntervalGaussianMixture
+
+# Fit all combinations of k, covariance configuration and covariance type, keep the lowest BIC
+best, table = IntervalGaussianMixture.select(X, k_range=range(1, 7), random_state=0)
+print(best.n_clusters, best.configuration, best.covariance_type, best.bic_)
+for row in table[:3]:
+    print(row)
+
+# Or fit one model
+gmm = IntervalGaussianMixture(n_clusters=3, configuration=1, covariance_type="heteroscedastic", random_state=0)
+gmm.fit(X)
+proba = gmm.predict_proba(X)          # posterior probabilities, shape (n_samples, n_clusters)
+```
+
+Each interval is represented by its MidPoint `(l + u) / 2` and LogRange `ln(u − l)`, and these are modelled with a mixture of Gaussians fitted by EM (Brito, Duarte Silva & Dias, 2015; R package MAINT.Data). The covariance configurations are those used in MAINT.Data:
+
+| `configuration` | Allowed correlations | Free parameters per matrix (p variables) |
+|---|---|---|
+| 1 | All MidPoints and LogRanges | p(2p + 1) |
+| 2 | Only between the MidPoint and the LogRange of the same variable | 3p |
+| 3 | MidPoints among themselves and LogRanges among themselves, no MidPoint–LogRange | p(p + 1) |
+| 4 | None (diagonal) | 2p |
+
+`covariance_type="heteroscedastic"` gives each component its own matrix, `"homoscedastic"` one shared matrix. BIC is `−2 log L + (number of parameters) · log n`; lower is better. The model requires every interval to have a positive width (ln 0 is undefined); degenerate intervals raise a `ValueError`.
+
+Like MAINT.Data, EM runs that end in a spurious solution are discarded: a mixing proportion below `min_weight` (1e-3), a component correlation matrix with condition number above `max_condition` (1e6), or a ratio of component variances above `max_variance_ratio` (1e6). BIC can still prefer an extra component that holds only a few samples when it fits them well, so check the cluster sizes of the selected model (`np.bincount(best.labels_)`).
+
+EM is started `n_init` times (default 10): the first run from a K-Means partition and the others from k randomly chosen samples as centers (`init="mixed"`), all on standardized MidPoint/LogRange features. In `select()`, the restricted configurations are also started from the unrestricted solution, as MAINT.Data does. These starting rules and `reg_covar` (added to the covariance diagonals) are this library's own choices.
+
+**Checked against MAINT.Data 2.8.0** on its ChinaTemp data (the same 899 observations as `examples/ChinaTemp.csv`), for k = 1–5, all four configurations, homoscedastic and heteroscedastic (40 models):
+
+- With MAINT.Data's fitted parameters, this implementation gives the same log-likelihood (difference < 1e-10) and BIC, the covariance matrices have zeros exactly where the configuration requires, and one M-step from MAINT.Data's posterior probabilities reproduces its parameters (relative difference < 1e-14).
+- Fitted from scratch, both select the same model (heteroscedastic, configuration 1, k = 5). EM is a local method, so the optima found differ per model: with three different random seeds this implementation reached a higher log-likelihood than MAINT.Data for 21–23 of the 40 models and a lower one for 0–2 (by at most 10).
+
+#### Spectral clustering
+
+```python
+from interClusLib.clustering import IntervalSpectralClustering
+
+spec = IntervalSpectralClustering(n_clusters=3, distance_func="hedjazi", random_state=0)
+spec.fit(X)
+print(spec.labels_)
+```
+
+The affinity matrix is the similarity itself for a similarity measure, or a Gaussian kernel of the distance for a distance measure, with the local scaling of Zelnik-Manor & Perona (2004) by default (`n_neighbors=7`) or a global kernel `exp(−gamma·d²)` if `gamma` is given. The clustering itself is scikit-learn's `SpectralClustering` with a precomputed affinity. Spectral clustering can find non-convex clusters (for example nested rings) that K-Means, K-Medoids and the Gaussian mixture cannot. It has no centers and no `predict`; `centroids_` holds the mean bounds of each cluster for use with the evaluation indices and plots. With Jaccard or Dice, intervals that do not overlap get affinity 0, which can disconnect the graph; Hedjazi or a distance avoids this. Spectral clustering of interval-valued symbolic data is studied by Pełka & Dudek (2015) and Pełka (2016); the evidence there is limited and mixed (Pełka 2016 found ensemble clustering more stable).
+
 #### Interval agglomerative clustering
 
 ```python
@@ -141,9 +208,23 @@ print(agg.labels_)
 
 `linkage` is one of `"single"`, `"complete"`, `"average"` and `"ward"`. Ward linkage is only meaningful with `distance_func="euclidean"`; with other measures a warning is issued.
 
-#### Cluster centers when using similarities
+#### Cluster centers
 
-K-Means and Fuzzy C-Means always compute a cluster center as the (membership-weighted) mean of the lower bounds and the mean of the upper bounds. This mean minimizes the sum of squared Euclidean distances, so it is the exact center update only for `distance_func="euclidean"`. With any other distance (for example Hausdorff or Manhattan) or with a similarity (Jaccard, Dice, bidirectional, Hedjazi), it is an approximation: the assignment step uses the chosen measure, but the center is not the one that optimizes it, and the objective is not guaranteed to decrease at every iteration. Agglomerative clustering does not use centers to build the tree, so it has no such approximation (its `centroids_` are only used by `predict`).
+Whether an algorithm's center update is exact depends on the measure:
+
+| Algorithm | Exact for | Center | Minimized objective |
+|---|---|---|---|
+| K-Means, `center="mean"` | `euclidean` | mean lower and upper bound | sum of squared distances |
+| K-Means, `center="median"` | `hausdorff` | median midpoint and median half-width | sum of distances |
+| K-Means, `center="median"` | `manhattan` | median lower and median upper bound | sum of distances |
+| K-Medoids | every distance and similarity | a sample of the cluster | sum of distances |
+| Fuzzy C-Means | `euclidean` | membership-weighted mean bounds | weighted sum of squared distances |
+| Gaussian mixture | (no distance) | component mean of MidPoint / LogRange | likelihood |
+| Spectral clustering | (no centers) | mean bounds, descriptive only | — |
+
+With `center="auto"`, K-Means picks the exact center for `euclidean`, `hausdorff` and `manhattan`. In every other combination (K-Means or Fuzzy C-Means with a similarity, for example) the mean center is an approximation: the assignment step uses the chosen measure, but the center does not optimize it, and the objective can increase between iterations. Use K-Medoids when an exact method is needed with a similarity. Agglomerative clustering does not use centers to build the tree (its `centroids_` are only used by `predict`).
+
+K-Means' `inertia_` is always the sum of squared distances; `objective_` is the criterion that was minimized (and used to choose the best of the `n_init` runs).
 
 ### Preprocessing tools (`preprocessing` module)
 
@@ -285,11 +366,19 @@ All `visualize` methods are class methods and return the matplotlib figure and a
 
 ```python
 from interClusLib.visualization import Interval2d, Interval3d, IntervalRadarChart, Dendrogram
+from interClusLib.visualization import IntervalMidpointWidth, FuzzyMembershipPlot
 from interClusLib.visualization.HeatMap import HeatMap
 
 fig, ax = Interval2d.visualize(intervals=X[:, :2], labels=kmeans.labels_, centroids=kmeans.centroids_[:, :2])
 fig, ax = Interval3d.visualize(intervals=X, labels=kmeans.labels_, centroids=kmeans.centroids_)   # first 3 dims
 fig, ax = IntervalRadarChart.visualize(intervals=X, labels=kmeans.labels_, centroids=kmeans.centroids_)
+
+# Midpoint against width, one panel per feature: shows whether clusters differ in location or in spread
+fig, axes = IntervalMidpointWidth.visualize(intervals=X, labels=kmeans.labels_, centroids=kmeans.centroids_,
+                                            feature_names=data.features)
+
+# Memberships of a fitted Fuzzy C-Means model; samples with highest membership < threshold are marked
+fig, ax, order = FuzzyMembershipPlot.visualize(fcm, threshold=0.6)
 
 # Dendrogram of a fitted agglomerative model
 fig, ax, dendro = Dendrogram.visualize(agg.get_dendrogram_data(), truncate_mode="level", p=4)
@@ -359,6 +448,17 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 - Issues: [InterClusLib Issues](https://github.com/hchaenc/InterClusLib/issues)
 
 ## References
+
+- Chavent, M., & Lechevallier, Y. (2002). Dynamical clustering of interval data: optimization of an adequacy criterion based on Hausdorff distance. In *Classification, Clustering, and Data Analysis* (pp. 53–60). Springer.
+- de Souza, R. M. C. R., & de Carvalho, F. A. T. (2004). Clustering of interval data based on city-block distances. *Pattern Recognition Letters*, 25(3), 353–365.
+- Brito, P., & Duarte Silva, A. P. (2012). Modelling interval data with Normal and Skew-Normal distributions. *Journal of Applied Statistics*, 39(1), 3–20.
+- Brito, P., Duarte Silva, A. P., & Dias, J. G. (2015). Probabilistic clustering of interval data. *Intelligent Data Analysis*, 19(2), 293–313.
+- Duarte Silva, A. P., & Brito, P. (2021). MAINT.Data: Modelling and analysing interval data in R. *The R Journal*, 13(2).
+- Zelnik-Manor, L., & Perona, P. (2004). Self-tuning spectral clustering. *Advances in Neural Information Processing Systems*, 17.
+- von Luxburg, U. (2007). A tutorial on spectral clustering. *Statistics and Computing*, 17(4), 395–416.
+- Pełka, M., & Dudek, A. (2015). Fuzzy spectral clustering for interval-valued data. *Statistics in Transition new series*, 16(3), 301–319.
+- Pełka, M. (2016). A comparison study for spectral, ensemble and spectral-mean shift clustering approaches for interval-valued symbolic data. In A. Wilhelm & H. Kestler (Eds.), *Analysis of Large and Complex Data*. Springer.
+- Kaufman, L., & Rousseeuw, P. J. (1990). *Finding Groups in Data: An Introduction to Cluster Analysis*. Wiley.
 
 - de Carvalho, F. A. T. (2007). Fuzzy c-means clustering methods for symbolic interval data. *Pattern Recognition Letters*, 28(4), 423–437.
 - Tibshirani, R., Walther, G., & Hastie, T. (2001). Estimating the number of clusters in a data set via the gap statistic. *Journal of the Royal Statistical Society: Series B*, 63(2), 411–423.

@@ -223,7 +223,7 @@ class Interval2d(AbstractIntervalVisualization):
         
         if labels is not None:
             unique_labels = np.unique(labels)
-            cmap = plt.cm.get_cmap('viridis', len(unique_labels))
+            cmap = plt.get_cmap('viridis').resampled(len(unique_labels))
 
             for idx, lab in enumerate(unique_labels):
                 mask = (labels == lab)
