@@ -335,6 +335,14 @@ class IntervalData:
         return np.array(interval_data).transpose((1, 0, 2))
     
     
+    def check(self, metric: Optional[str] = None, **kwargs):
+        """
+        Check the data for problems before clustering (nothing is changed); see
+        interClusLib.preprocessing.check_interval_data. Returns a DataCheckReport; call .print() on it.
+        """
+        from interClusLib.preprocessing.data_check import check_interval_data
+        return check_interval_data(self, metric=metric, **kwargs)
+
     def to_dataframe(self) -> pd.DataFrame:
         """Return copy of the underlying DataFrame"""
         return self._data.copy()
