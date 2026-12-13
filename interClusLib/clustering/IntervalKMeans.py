@@ -1,4 +1,5 @@
 import numpy as np
+from interClusLib.metric import distance_matrix
 from interClusLib.clustering.AbstractIntervalClustering import AbstractIntervalClustering
 
 class IntervalKMeans(AbstractIntervalClustering):
@@ -87,22 +88,15 @@ class IntervalKMeans(AbstractIntervalClustering):
         # Choose first centroid randomly
         centroids[0] = intervals[self.random_state.randint(n_samples)]
         
-        # Choose remaining centroids
+        # Choose remaining centroids. The distance of every sample to its nearest centroid is updated
+        # with one batch call per new centroid instead of n_samples * k single calls.
+        min_dist = np.full(n_samples, np.inf)
         for k in range(1, self.n_clusters):
-            # Compute distances to nearest centroid for each point
-            distances = np.full(n_samples, np.inf)
-            
-            for i in range(n_samples):
-                min_dist = np.inf
-                for j in range(k):
-                    dist = self.distance_function(intervals[i], centroids[j])
-                    if self.isSim:
-                        dist = 1 - dist  # Convert similarity to distance
-                    min_dist = min(min_dist, dist)
-                distances[i] = min_dist
-            
+            new_dist = distance_matrix(self.distance_function, intervals, centroids[k - 1:k], self.isSim)[:, 0]
+            min_dist = np.minimum(min_dist, new_dist)
+
             # Choose next centroid with probability proportional to squared distance
-            distances_squared = distances ** 2
+            distances_squared = min_dist ** 2
             probabilities = distances_squared / np.sum(distances_squared)
             cumulative_probs = np.cumsum(probabilities)
             r = self.random_state.rand()
@@ -154,7 +148,7 @@ class IntervalKMeans(AbstractIntervalClustering):
     
     def _assign_clusters(self, intervals, centroids):
         """
-        Vectorized assignment of each sample to the nearest centroid.
+        Assign each sample to the nearest centroid (highest similarity for similarity measures).
         
         Parameters
         ----------
@@ -168,68 +162,12 @@ class IntervalKMeans(AbstractIntervalClustering):
         ndarray
             Cluster labels with shape (n_samples,)
         """
-        # Use vectorized distance computation if available
-        try:
-            # Compute distance matrix: (n_samples, n_clusters)
-            distance_matrix = self.distance_function(intervals, centroids)
-            
-            # Handle the output format based on the distance function
-            if distance_matrix.ndim == 1:
-                # Single sample case, reshape to matrix
-                distance_matrix = distance_matrix.reshape(1, -1)
-            elif distance_matrix.ndim == 0:
-                # Scalar case, this shouldn't happen but handle it
-                distance_matrix = np.array([[distance_matrix]])
-            
-            # Assign to closest centroid
-            if self.isSim:
-                labels = np.argmax(distance_matrix, axis=1)  # For similarity: choose highest value
-            else:
-                labels = np.argmin(distance_matrix, axis=1)  # For distance: choose lowest value
-                
-        except Exception as e:
-            # Fallback to loop-based assignment if vectorization fails
-            print(f"Vectorized assignment failed, falling back to loop: {e}")
-            labels = self._assign_clusters_loop(intervals, centroids)
-        
-        return labels.astype(np.int32)
-    
-    def _assign_clusters_loop(self, intervals, centroids):
-        """
-        Loop-based assignment (fallback method).
-        
-        Parameters
-        ----------
-        intervals : ndarray
-            Interval data with shape (n_samples, n_dims, 2)
-        centroids : ndarray
-            Centroid data with shape (n_clusters, n_dims, 2)
-            
-        Returns
-        -------
-        ndarray
-            Cluster labels with shape (n_samples,)
-        """
-        n_samples = intervals.shape[0]
-        labels = np.zeros(n_samples, dtype=np.int32)
-
-        for i in range(n_samples):
-            # Compute distance to each centroid
-            dists = []
-            for c in centroids:
-                dist = self.distance_function(intervals[i], c)
-                dists.append(dist)
-            
-            if self.isSim:
-                labels[i] = np.argmax(dists)  # For similarity: choose highest value
-            else:
-                labels[i] = np.argmin(dists)  # For distance: choose lowest value
-        
-        return labels
+        dist = distance_matrix(self.distance_function, intervals, centroids, self.isSim)
+        return np.argmin(dist, axis=1).astype(np.int32)
     
     def _compute_inertia(self, intervals, labels, centroids):
         """
-        Compute the within-cluster sum of squares (inertia).
+        Compute the within-cluster sum of squared distances (inertia).
         
         Parameters
         ----------
@@ -245,17 +183,9 @@ class IntervalKMeans(AbstractIntervalClustering):
         float
             Inertia value
         """
-        inertia = 0.0
-        for i, sample in enumerate(intervals):
-            cluster_idx = labels[i]
-            centroid = centroids[cluster_idx]
-            dist = self.distance_function(sample, centroid)
-            # Convert similarity to distance if needed
-            if self.isSim:
-                dist = 1 - dist
-            inertia += dist ** 2
-        return inertia
-    
+        dist = distance_matrix(self.distance_function, intervals, centroids, self.isSim)
+        return float(np.sum(dist[np.arange(len(intervals)), labels] ** 2))
+
     def _fit_single(self, intervals):
         """
         Perform a single run of K-means clustering.

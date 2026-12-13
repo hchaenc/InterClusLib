@@ -1,4 +1,5 @@
 import numpy as np
+from interClusLib.metric import distance_matrix
 from interClusLib.clustering.AbstractIntervalClustering import AbstractIntervalClustering
 
 class IntervalFuzzyCMeans(AbstractIntervalClustering):
@@ -122,7 +123,10 @@ class IntervalFuzzyCMeans(AbstractIntervalClustering):
 
     def _compute_distances(self, intervals):
         """
-        Simple and reliable distance computation using the same pattern as other algorithms.
+        Per-dimension distances between every sample and every cluster center.
+        
+        The distance function is applied to one dimension at a time (as a batch of 1-D intervals),
+        and similarities are converted to distances as 1 - similarity.
         
         Returns
         -------
@@ -130,29 +134,16 @@ class IntervalFuzzyCMeans(AbstractIntervalClustering):
             Distance matrix of shape (n_samples, n_clusters, n_dims)
         """
         n_samples, n_dims, _ = intervals.shape
-        
-        # Convert centers to interval format
         centers = self._convert_centers_to_intervals()  # (n_clusters, n_dims, 2)
-        
-        # Use the same simple approach as K-means and hierarchical clustering
-        distances = np.zeros((n_samples, self.n_clusters, n_dims))
-        
-        for k in range(n_samples):
-            for i in range(self.n_clusters):
-                for j in range(n_dims):
-                    # Extract single intervals exactly like in other algorithms
-                    sample_interval = intervals[k, j, :]  # Shape: (2,)
-                    center_interval = centers[i, j, :]    # Shape: (2,)
-                    
-                    # Call distance function the same way as in K-means
-                    dist = self.distance_function(sample_interval, center_interval)
-                    
-                    # Convert similarity to distance if needed
-                    if self.isSim:
-                        dist = 1.0 - dist
-                    
-                    distances[k, i, j] = dist
-        
+        func = self.distance_function
+
+        def one_dim(a, b):
+            # Batches stay (n, 1, 2); single samples are passed as one interval [lower, upper]
+            return func(a[0] if a.ndim == 2 else a, b[0] if b.ndim == 2 else b)
+
+        distances = np.empty((n_samples, self.n_clusters, n_dims))
+        for j in range(n_dims):
+            distances[:, :, j] = distance_matrix(one_dim, intervals[:, j:j + 1, :], centers[:, j:j + 1, :], self.isSim)
         return distances
 
     def _update_membership(self, distances):

@@ -2,7 +2,7 @@ import numpy as np
 from warnings import warn
 import matplotlib.pyplot as plt
 from scipy.cluster.hierarchy import linkage as scipy_linkage, fcluster, dendrogram as scipy_dendrogram
-from scipy.spatial.distance import squareform
+from interClusLib.metric import distance_matrix
 from interClusLib.clustering.AbstractIntervalClustering import AbstractIntervalClustering
 
 class IntervalAgglomerativeClustering(AbstractIntervalClustering):
@@ -56,78 +56,9 @@ class IntervalAgglomerativeClustering(AbstractIntervalClustering):
         self.n_samples_ = None
         self.linkage_matrix_ = None
 
-    def _compute_distance_matrix_vectorized(self, intervals):
-        """
-        Compute the pairwise distance/similarity matrix using vectorized operations.
-        
-        Parameters
-        ----------
-        intervals : ndarray
-            Interval data with shape (n_samples, n_dims, 2)
-            
-        Returns
-        -------
-        ndarray
-            Distance matrix with shape (n_samples, n_samples)
-        """
-        n_samples = intervals.shape[0]
-        
-        try:
-            # Try vectorized computation first
-            dist_matrix = self.distance_function(intervals, intervals)
-            
-            # Handle different output shapes
-            if dist_matrix.ndim == 1:
-                # Convert to square matrix if needed
-                dist_matrix = squareform(dist_matrix)
-            elif dist_matrix.shape != (n_samples, n_samples):
-                raise ValueError(f"Unexpected distance matrix shape: {dist_matrix.shape}")
-            
-            # Convert similarity to distance if needed
-            if self.isSim:
-                dist_matrix = 1.0 - dist_matrix
-            
-            # Ensure diagonal is zero and matrix is symmetric
-            np.fill_diagonal(dist_matrix, 0.0)
-            dist_matrix = (dist_matrix + dist_matrix.T) / 2.0
-            
-        except Exception as e:
-            print(f"Vectorized distance computation failed, using pairwise approach: {e}")
-            dist_matrix = self._compute_distance_matrix_pairwise(intervals)
-        
-        return dist_matrix
-
-    def _compute_distance_matrix_pairwise(self, intervals):
-        """
-        Fallback method for computing distance matrix using pairwise calculations.
-        
-        Parameters
-        ----------
-        intervals : ndarray
-            Interval data with shape (n_samples, n_dims, 2)
-            
-        Returns
-        -------
-        ndarray
-            Distance matrix with shape (n_samples, n_samples)
-        """
-        n_samples = intervals.shape[0]
-        dist_matrix = np.zeros((n_samples, n_samples), dtype=np.float64)
-        
-        # Compute upper triangular part only (matrix is symmetric)
-        for i in range(n_samples):
-            for j in range(i + 1, n_samples):
-                dist = self.distance_function(intervals[i], intervals[j])
-                if self.isSim:
-                    dist = 1.0 - dist  # Convert similarity to distance
-                dist_matrix[i, j] = dist
-                dist_matrix[j, i] = dist  # Symmetric
-        
-        return dist_matrix
-
     def compute_distance_matrix(self, intervals):
         """
-        Compute the pairwise distance/similarity matrix for interval data.
+        Compute the pairwise distance matrix for interval data (similarities become 1 - similarity).
         
         Parameters
         ----------
@@ -137,9 +68,11 @@ class IntervalAgglomerativeClustering(AbstractIntervalClustering):
         Returns
         -------
         ndarray
-            Distance matrix with shape (n_samples, n_samples)
+            Symmetric distance matrix with zero diagonal, shape (n_samples, n_samples)
         """
-        return self._compute_distance_matrix_vectorized(intervals)
+        dist_matrix = distance_matrix(self.distance_function, intervals, None, self.isSim)
+        np.fill_diagonal(dist_matrix, 0.0)
+        return (dist_matrix + dist_matrix.T) / 2.0
 
     def _compute_centroids(self, intervals, labels, n_clusters):
         """
@@ -162,16 +95,16 @@ class IntervalAgglomerativeClustering(AbstractIntervalClustering):
         n_dims = intervals.shape[1]
         centroids = np.zeros((n_clusters, n_dims, 2), dtype=np.float64)
         
-        for cluster_id in range(n_clusters):
-            mask = labels == cluster_id
-            cluster_data = intervals[mask]
-            
-            if len(cluster_data) > 0:
-                # Vectorized mean computation
-                centroids[cluster_id] = np.mean(cluster_data, axis=0)
-            else:
-                print(f"Warning: Cluster {cluster_id} is empty.")
-                # Keep zero-initialized centroid
+        # Same semantics as comparing labels == cluster_id: labels outside 0..n_clusters-1 are ignored
+        labels = np.asarray(labels)
+        in_range = np.isin(labels, np.arange(n_clusters))
+        idx = labels[in_range].astype(np.intp)
+        counts = np.bincount(idx, minlength=n_clusters)
+        np.add.at(centroids, idx, np.asarray(intervals, dtype=np.float64)[in_range])
+        nonempty = counts > 0
+        centroids[nonempty] /= counts[nonempty, None, None]
+        for cluster_id in np.where(~nonempty)[0]:
+            print(f"Warning: Cluster {cluster_id} is empty.")  # centroid stays zero
         
         return centroids
 
@@ -284,7 +217,6 @@ class IntervalAgglomerativeClustering(AbstractIntervalClustering):
             raise RuntimeError("Model not fitted yet. Call fit() first.")
         
         intervals = np.asarray(intervals, dtype=np.float64)
-        n_samples = intervals.shape[0]
         
         # Use specified n_clusters or default to fitted value
         k = n_clusters or self.n_clusters
@@ -302,24 +234,8 @@ class IntervalAgglomerativeClustering(AbstractIntervalClustering):
             centroids = self.centroids_
         
         # Assign new points to closest centroids
-        predicted_labels = np.zeros(n_samples, dtype=np.int32)
-        
-        for i, sample in enumerate(intervals):
-            best_cluster = 0
-            best_distance = float('inf')
-            
-            for j, centroid in enumerate(centroids):
-                dist = self.distance_function(sample, centroid)
-                if self.isSim:
-                    dist = 1.0 - dist  # Convert similarity to distance
-                
-                if dist < best_distance:
-                    best_distance = dist
-                    best_cluster = j
-            
-            predicted_labels[i] = best_cluster
-        
-        return predicted_labels
+        dist = distance_matrix(self.distance_function, intervals, centroids, self.isSim)
+        return np.argmin(dist, axis=1).astype(np.int32)
 
     def get_dendrogram_data(self):
         """

@@ -1,4 +1,5 @@
 import numpy as np
+from interClusLib.metric import distance_matrix
 from interClusLib.evaluation._utils import resolve_metric, align_centers
 
 def davies_bouldin_index(
@@ -40,212 +41,26 @@ def davies_bouldin_index(
     distance_func, is_sim = resolve_metric(metric, is_similarity)
 
     # centers[c] belongs to label c; relabel to 0..k-1 so unused labels cannot shift the pairing
+    data = np.asarray(data, dtype=np.float64)
     labels, centers = align_centers(labels, centers)
-    unique_labels = np.unique(labels)
-    k = len(unique_labels)
+    k = len(centers)
 
     if k < 2:
         return 0.0
 
-    # Try vectorized computation first
-    try:
-        return _davies_bouldin_vectorized(data, labels, centers, distance_func, is_sim, unique_labels)
-    except Exception as e:
-        print(f"Vectorized computation failed ({e}), falling back to pairwise...")
-        return _davies_bouldin_pairwise(data, labels, centers, distance_func, is_sim, unique_labels)
+    # S_i: mean distance of the samples of cluster i to its center
+    to_own_center = distance_matrix(distance_func, data, centers, is_sim)[np.arange(len(data)), labels]
+    scatter = np.bincount(labels, weights=to_own_center, minlength=k) / np.bincount(labels, minlength=k)
 
+    # R_ij = (S_i + S_j) / d(c_i, c_j); pairs of coinciding centers are skipped
+    center_dist = distance_matrix(distance_func, centers, centers, is_sim)
+    valid = (np.abs(center_dist) >= 1e-15) & ~np.eye(k, dtype=bool)
+    ratios = np.full((k, k), -np.inf)
+    ratios[valid] = ((scatter[:, None] + scatter[None, :])[valid]) / center_dist[valid]
 
-def _davies_bouldin_vectorized(data, labels, centers, distance_func, is_sim, unique_labels):
-    """
-    Vectorized Davies-Bouldin Index computation.
-    """
-    
-    # Build cluster membership
-    cluster_masks = {}
-    cluster_indices = {}
-    
-    for label in unique_labels:
-        mask = labels == label
-        indices = np.where(mask)[0]
-        cluster_masks[label] = mask
-        cluster_indices[label] = indices
-    
-    # Filter out empty clusters
-    non_empty_labels = [lab for lab in unique_labels if len(cluster_indices[lab]) > 0]
-    
-    if len(non_empty_labels) < 2:
+    # Average, over clusters that have at least one valid pair, of the worst-case ratio
+    worst = ratios.max(axis=1)
+    has_valid = valid.any(axis=1)
+    if not has_valid.any():
         return 0.0
-    
-    # 1) Compute S_i (average intra-cluster distances) vectorized
-    S = {}
-    
-    try:
-        # Try vectorized computation of data-to-centers distances
-        data_to_centers = distance_func(data, centers)
-        
-        if is_sim:
-            data_to_centers = 1.0 - data_to_centers
-        
-        # Extract distances for each cluster
-        for i, label in enumerate(non_empty_labels):
-            mask = cluster_masks[label]
-            if data_to_centers.ndim == 2:
-                cluster_distances = data_to_centers[mask, i]
-            else:
-                # Handle 1D case
-                cluster_distances = data_to_centers[mask]
-            
-            S[label] = np.mean(cluster_distances)
-            
-    except Exception:
-        # Fallback to pairwise for S computation
-        for i, label in enumerate(non_empty_labels):
-            indices = cluster_indices[label]
-            if len(indices) == 0:
-                S[label] = 0.0
-                continue
-            
-            distances = []
-            for idx in indices:
-                dist_val = distance_func(data[idx], centers[i])
-                if is_sim:
-                    dist_val = 1.0 - dist_val
-                distances.append(dist_val)
-            
-            S[label] = np.mean(distances)
-    
-    # 2) Compute center-to-center distances vectorized
-    center_distances = {}
-    
-    try:
-        # Try vectorized computation of center-to-center distances
-        center_to_center = distance_func(centers, centers)
-        
-        if is_sim:
-            center_to_center = 1.0 - center_to_center
-        
-        # Extract pairwise center distances
-        for i, label_i in enumerate(non_empty_labels):
-            for j, label_j in enumerate(non_empty_labels):
-                if i != j:
-                    if center_to_center.ndim == 2:
-                        center_distances[(label_i, label_j)] = center_to_center[i, j]
-                    else:
-                        # Handle 1D case - should not happen for center-to-center
-                        center_distances[(label_i, label_j)] = center_to_center[i] if i < len(center_to_center) else 0.0
-                        
-    except Exception:
-        # Fallback to pairwise for center distances
-        for i, label_i in enumerate(non_empty_labels):
-            for j, label_j in enumerate(non_empty_labels):
-                if i != j:
-                    dist_val = distance_func(centers[i], centers[j])
-                    if is_sim:
-                        dist_val = 1.0 - dist_val
-                    center_distances[(label_i, label_j)] = dist_val
-    
-    # 3) Compute Davies-Bouldin Index
-    DB_sum = 0.0
-    valid_clusters_count = 0
-    
-    for label_i in non_empty_labels:
-        if len(cluster_indices[label_i]) == 0:
-            continue
-        
-        max_R_ij = -1e15
-        
-        for label_j in non_empty_labels:
-            if label_i == label_j or len(cluster_indices[label_j]) == 0:
-                continue
-            
-            d_ij = center_distances.get((label_i, label_j), None)
-            if d_ij is None or abs(d_ij) < 1e-15:
-                continue
-            
-            R_ij = (S[label_i] + S[label_j]) / d_ij
-            if R_ij > max_R_ij:
-                max_R_ij = R_ij
-        
-        if max_R_ij > -1e15:
-            DB_sum += max_R_ij
-            valid_clusters_count += 1
-    
-    if valid_clusters_count < 1:
-        return 0.0
-    
-    dbi = DB_sum / valid_clusters_count
-    return dbi
-
-
-def _davies_bouldin_pairwise(data, labels, centers, distance_func, is_sim, unique_labels):
-    """
-    Fallback pairwise computation when vectorized method fails.
-    """
-    # Distance function wrapper
-    def dist(x, y):
-        val = distance_func(x, y)
-        if is_sim:
-            return 1.0 - val
-        else:
-            return val
-    
-    # Build cluster map
-    cluster_map = {}
-    for c in unique_labels:
-        cluster_map[c] = []
-    for i, lab in enumerate(labels):
-        cluster_map[lab].append(i)
-    
-    
-    # Compute S_i = average distance from each sample in cluster i to center i
-    S = {}
-    for i, c in enumerate(unique_labels):
-        idxs = cluster_map[c]
-        if len(idxs) < 1:
-            S[c] = 0.0
-            continue
-        
-        dist_sum = 0.0
-        for idx in idxs:
-            dist_sum += dist(data[idx], centers[i])
-        S[c] = dist_sum / len(idxs)
-    
-    # Compute center-to-center distances
-    center_dist = {}
-    for i, label_i in enumerate(unique_labels):
-        for j, label_j in enumerate(unique_labels):
-            if i == j:
-                continue
-            d_ij = dist(centers[i], centers[j])
-            center_dist[(label_i, label_j)] = d_ij
-    
-    # Compute Davies-Bouldin Index
-    DB_sum = 0.0
-    valid_clusters_count = 0
-    
-    for i, label_i in enumerate(unique_labels):
-        if len(cluster_map[label_i]) == 0:
-            continue
-        
-        max_ij = -1e15
-        for j, label_j in enumerate(unique_labels):
-            if j == i or len(cluster_map[label_j]) == 0:
-                continue
-            
-            d_ij = center_dist.get((label_i, label_j), None)
-            if (d_ij is None) or (abs(d_ij) < 1e-15):
-                continue
-            
-            R_ij = (S[label_i] + S[label_j]) / d_ij
-            if R_ij > max_ij:
-                max_ij = R_ij
-        
-        if max_ij > -1e15:
-            DB_sum += max_ij
-            valid_clusters_count += 1
-    
-    if valid_clusters_count < 1:
-        return 0.0
-    
-    dbi = DB_sum / valid_clusters_count
-    return dbi
+    return float(np.mean(worst[has_valid]))

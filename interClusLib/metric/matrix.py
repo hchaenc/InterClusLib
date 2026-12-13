@@ -2,6 +2,50 @@ import numpy as np
 from .similarity import SIMILARITY_FUNCTIONS
 from .distance import DISTANCE_FUNCTIONS
 
+
+def distance_matrix(func, intervals_a, intervals_b=None, is_similarity=False):
+    """
+    Distance matrix of shape (n_a, n_b) for any distance or similarity function.
+
+    The function is first called once on the whole batches, which every built-in metric supports.
+    Only if that call is rejected (a custom function written for one pair of samples raises
+    TypeError / ValueError / IndexError, or returns the wrong shape) is the matrix filled pair by pair.
+    MemoryError and other errors are not caught, so running out of memory is reported instead of
+    silently switching to a very slow Python loop.
+
+    Parameters
+    ----------
+    func : callable
+        func(a, b) -> distance or similarity, for samples of shape (n_dims, 2).
+    intervals_a, intervals_b : array-like of shape (n_samples, n_dims, 2)
+        If intervals_b is None, intervals_a is compared with itself.
+    is_similarity : bool, default=False
+        If True, func returns similarities, which are converted to distances as 1 - similarity.
+    """
+    a = np.asarray(intervals_a, dtype=np.float64)
+    b = a if intervals_b is None else np.asarray(intervals_b, dtype=np.float64)
+    expected = (a.shape[0], b.shape[0])
+
+    try:
+        matrix = np.asarray(func(a, b), dtype=np.float64)
+        if matrix.shape != expected:
+            raise ValueError(f"batch call returned shape {matrix.shape}, expected {expected}")
+    except (TypeError, ValueError, IndexError):
+        matrix = np.empty(expected)
+        for i in range(expected[0]):
+            for j in range(expected[1]):
+                matrix[i, j] = func(a[i], b[j])
+
+    return 1.0 - matrix if is_similarity else matrix
+
+
+def _check(metric, functions):
+    if metric not in functions:
+        valid_metrics = ", ".join(functions.keys())
+        raise ValueError(f"Unsupported metric: {metric}. Available options: {valid_metrics}")
+    return functions[metric]
+
+
 def pairwise_similarity(intervals, metric="jaccard"):
     """
     Computes a symmetric (n_samples, n_samples) similarity matrix using the specified metric.
@@ -9,119 +53,62 @@ def pairwise_similarity(intervals, metric="jaccard"):
     Parameters:
         intervals: array-like of shape (n_samples, n_dims, 2)
         metric: similarity metric to use ("jaccard", "dice", etc.).
-        
+
     Returns:
-        np.ndarray of shape (n_samples, n_samples): similarity matrix.
+        np.ndarray of shape (n_samples, n_samples): similarity matrix, with 1 on the diagonal.
     """
-    # 1. Validate metric
-    if metric not in SIMILARITY_FUNCTIONS:
-        valid_metrics = ", ".join(SIMILARITY_FUNCTIONS.keys())
-        raise ValueError(f"Unsupported metric: {metric}. Available options: {valid_metrics}")
-
-    # 2. Standardize input
-    similarity_func = SIMILARITY_FUNCTIONS[metric]
+    func = _check(metric, SIMILARITY_FUNCTIONS)
     intervals = np.asarray(intervals, dtype=float)
-
-    # 3. Prepare output matrix
-    n = intervals.shape[0]
-    sim_matrix = np.zeros((n, n), dtype=float)
-
-    # 4. Compute only upper triangle + diagonal
-    for i in range(n):
-        sim_matrix[i, i] = 1.0  # self‐similarity
-        for j in range(i + 1, n):
-            sim = similarity_func(intervals[i], intervals[j])
-            sim_matrix[i, j] = sim_matrix[j, i] = sim
-
+    sim_matrix = np.array(func(intervals, intervals), dtype=float)
+    np.fill_diagonal(sim_matrix, 1.0)  # self-similarity
     return sim_matrix
+
 
 def pairwise_distance(intervals, metric="hausdorff"):
     """
     Computes a symmetric (n_samples, n_samples) distance matrix using the specified metric.
 
-    :param intervals: array of shape (n_samples, n_dims, 2)
-    :param metric: distance metric to use ("hausdorff", "euclidean", "manhattan").
-    :return: (n_samples, n_samples) distance matrix.
+    Parameters:
+        intervals: array-like of shape (n_samples, n_dims, 2)
+        metric: distance metric to use ("hausdorff", "euclidean", etc.).
+
+    Returns:
+        np.ndarray of shape (n_samples, n_samples): distance matrix, with 0 on the diagonal.
     """
-    if metric not in DISTANCE_FUNCTIONS:
-        valid_metrics = ", ".join(DISTANCE_FUNCTIONS.keys())
-        raise ValueError(f"Unsupported metric: {metric}. Available options: {valid_metrics}")
-
-    distance_func = DISTANCE_FUNCTIONS[metric]
-    intervals = np.asarray(intervals)
-    n_samples = intervals.shape[0]
-    dist_matrix = np.zeros((n_samples, n_samples))
-
-    for i in range(n_samples):
-        for j in range(i, n_samples):  # Only compute upper triangle
-            if i == j:
-                dist = 0.0
-            else:
-                dist = distance_func(intervals[i], intervals[j])
-            dist_matrix[i, j] = dist
-            dist_matrix[j, i] = dist  # Mirror for symmetry
-
+    func = _check(metric, DISTANCE_FUNCTIONS)
+    intervals = np.asarray(intervals, dtype=float)
+    dist_matrix = np.array(func(intervals, intervals), dtype=float)
+    np.fill_diagonal(dist_matrix, 0.0)
     return dist_matrix
+
 
 def cross_similarity(intervals_a, intervals_b, metric="jaccard"):
     """
-    Computes a (M, N) cross-similarity matrix between two sets of interval data.
+    Computes an (M, N) similarity matrix between two sets of intervals.
 
     Parameters:
         intervals_a: array-like of shape (M, n_dims, 2)
-            First set of intervals.
         intervals_b: array-like of shape (N, n_dims, 2)
-            Second set of intervals.
-        metric: str, default="jaccard"
-            Similarity metric to use ("jaccard", "dice", etc.).
+        metric: similarity metric to use.
 
     Returns:
-        np.ndarray of shape (M, N): cross-similarity matrix.
+        np.ndarray of shape (M, N)
     """
-    # 1. Validate metric choice
-    if metric not in SIMILARITY_FUNCTIONS:
-        valid = ", ".join(SIMILARITY_FUNCTIONS.keys())
-        raise ValueError(f"Unsupported metric: {metric}. Available options: {valid}")
+    func = _check(metric, SIMILARITY_FUNCTIONS)
+    return np.asarray(func(np.asarray(intervals_a, dtype=float), np.asarray(intervals_b, dtype=float)), dtype=float)
 
-    # 2. Fetch the similarity function and standardize inputs
-    sim_func = SIMILARITY_FUNCTIONS[metric]
-    A = np.asarray(intervals_a, dtype=float)
-    B = np.asarray(intervals_b, dtype=float)
-
-    # 3. Prepare output matrix
-    M, N = A.shape[0], B.shape[0]
-    sim_matrix = np.zeros((M, N), dtype=float)
-
-    # 4. Compute cross-similarity
-    for i in range(M):
-        row_i = A[i]
-        for j in range(N):
-            sim_matrix[i, j] = sim_func(row_i, B[j])
-
-    return sim_matrix
 
 def cross_distance(intervals_a, intervals_b, metric="hausdorff"):
     """
-    Computes a (M, N) cross-distance matrix between two sets of interval data.
+    Computes an (M, N) distance matrix between two sets of intervals.
 
-    :param intervals_a: array of shape (M, n_dims, 2) - First set of intervals.
-    :param intervals_b: array of shape (N, n_dims, 2) - Second set of intervals.
-    :param metric: distance metric to use ("hausdorff", "euclidean", "manhattan").
-    :return: (M, N) distance matrix.
+    Parameters:
+        intervals_a: array-like of shape (M, n_dims, 2)
+        intervals_b: array-like of shape (N, n_dims, 2)
+        metric: distance metric to use.
+
+    Returns:
+        np.ndarray of shape (M, N)
     """
-    if metric not in DISTANCE_FUNCTIONS:
-        valid_metrics = ", ".join(DISTANCE_FUNCTIONS.keys())
-        raise ValueError(f"Unsupported metric: {metric}. Available options: {valid_metrics}")
-
-    distance_func = DISTANCE_FUNCTIONS[metric]
-    intervals_a = np.asarray(intervals_a)
-    intervals_b = np.asarray(intervals_b)
-
-    m, n = intervals_a.shape[0], intervals_b.shape[0]
-    dist_matrix = np.zeros((m, n))
-
-    for i in range(m):
-        for j in range(n):
-            dist_matrix[i, j] = distance_func(intervals_a[i], intervals_b[j])
-
-    return dist_matrix
+    func = _check(metric, DISTANCE_FUNCTIONS)
+    return np.asarray(func(np.asarray(intervals_a, dtype=float), np.asarray(intervals_b, dtype=float)), dtype=float)
