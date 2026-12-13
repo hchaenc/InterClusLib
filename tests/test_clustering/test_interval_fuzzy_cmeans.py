@@ -69,7 +69,7 @@ class TestIntervalFuzzyCMeans(unittest.TestCase):
         """测试隶属度矩阵初始化"""
         fcm = IntervalFuzzyCMeans(n_clusters=3)
         n_samples = 10
-        U = fcm._init_membership(n_samples)
+        U = fcm._init_membership_smart(n_samples)
         
         # 检查形状
         self.assertEqual(U.shape, (n_samples, 3))
@@ -133,29 +133,32 @@ class TestIntervalFuzzyCMeans(unittest.TestCase):
         np.testing.assert_array_equal(intervals, expected)
     
     def test_compute_distance(self):
-        """测试距离计算"""
-        # 使用欧氏距离
-        fcm = IntervalFuzzyCMeans(distance_func='euclidean')
-        
-        # 使用简单的区间
-        x_k = np.array([[1, 2], [3, 4]])  # 样本，2个维度
-        c_i = np.array([[5, 6], [7, 8]])  # 中心点，2个维度
-        
-        distances = fcm._compute_distance(x_k, c_i)
-        
-        # 检查形状
-        self.assertEqual(distances.shape, (2,))  # 2个维度
-        
-        # 验证计算 (假设euclidean计算正确)
-        # 我们只需要检查调用逻辑，而不是具体的数值
-        
-        # 使用相似度度量
-        fcm_sim = IntervalFuzzyCMeans(distance_func='jaccard')
-        distances_sim = fcm_sim._compute_distance(x_k, c_i)
-        
-        # 检查形状
-        self.assertEqual(distances_sim.shape, (2,))  # 2个维度
-    
+        """_compute_distances returns per-dimension distances, shape (n_samples, n_clusters, n_dims)"""
+        centers = np.array([
+            [[1.0, 1.5], [1.0, 1.5]],
+            [[5.0, 5.5], [5.0, 5.5]],
+        ])
+
+        # Euclidean: per-dimension distance between [lower, upper] pairs
+        fcm = IntervalFuzzyCMeans(n_clusters=2, distance_func='euclidean')
+        fcm.centers_a, fcm.centers_b = centers[:, :, 0], centers[:, :, 1]
+        distances = fcm._compute_distances(self.simple_data)
+        self.assertEqual(distances.shape, (6, 2, 2))
+        expected = np.sqrt(np.sum((self.simple_data[:, None, :, :] - centers[None, :, :, :]) ** 2, axis=3))
+        np.testing.assert_allclose(distances, expected)
+        # Samples 0-2 are closer to cluster 0, samples 3-5 to cluster 1
+        self.assertTrue(np.all(distances[:3, 0].sum(axis=1) < distances[:3, 1].sum(axis=1)))
+        self.assertTrue(np.all(distances[3:, 1].sum(axis=1) < distances[3:, 0].sum(axis=1)))
+
+        # Similarity measures are converted to distances (1 - similarity), so values stay in [0, 1]
+        fcm_sim = IntervalFuzzyCMeans(n_clusters=2, distance_func='jaccard')
+        fcm_sim.centers_a, fcm_sim.centers_b = centers[:, :, 0], centers[:, :, 1]
+        distances_sim = fcm_sim._compute_distances(self.simple_data)
+        self.assertEqual(distances_sim.shape, (6, 2, 2))
+        self.assertTrue(np.all((distances_sim >= 0) & (distances_sim <= 1)))
+        # No overlap between cluster-1 samples and cluster-0 center -> distance 1
+        np.testing.assert_allclose(distances_sim[3:, 0], 1.0)
+
     def test_update_membership(self):
         """测试隶属度矩阵更新"""
         fcm = IntervalFuzzyCMeans(n_clusters=2, m=2.0)

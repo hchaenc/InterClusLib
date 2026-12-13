@@ -2,6 +2,7 @@ import unittest
 import pandas as pd
 import numpy as np
 from interClusLib.IntervalData import IntervalData
+from interClusLib.preprocessing import InvertedIntervalHandler, MissingValueImputor
 
 class TestIntervalData(unittest.TestCase):
     """Test suite for the IntervalData class."""
@@ -39,21 +40,17 @@ class TestIntervalData(unittest.TestCase):
         self.assertIsInstance(interval_data, IntervalData)
         self.assertEqual(len(interval_data.features), 2)
         self.assertEqual(len(interval_data.columns), 4)
-        self.assertFalse(interval_data.has_missing_values)
+        self.assertEqual(interval_data.n_samples, 3)
+        self.assertEqual(interval_data.n_features, 2)
         
         # Test with non-DataFrame input
         with self.assertRaises(ValueError):
             IntervalData([1, 2, 3])
 
-    def test_handle_missing_values(self):
-        """Test handling of missing values."""
-        # Test with missing values and handle_missing=True
-        interval_data = IntervalData(self.data_with_missing, handle_missing=True)
-        self.assertTrue(interval_data.has_missing_values)
-        
-        # Test with missing values and handle_missing=False
-        with self.assertRaises(ValueError):
-            IntervalData(self.data_with_missing, handle_missing=False)
+    def test_missing_values_are_kept(self):
+        """IntervalData keeps NaN as-is; missing-value handling lives in MissingValueImputor."""
+        interval_data = IntervalData(self.data_with_missing)
+        self.assertEqual(interval_data.data.isna().sum().sum(), 3)
 
     def test_get_intervals(self):
         """Test the get_intervals method."""
@@ -80,26 +77,28 @@ class TestIntervalData(unittest.TestCase):
         self.assertTrue(np.isnan(intervals_missing[1, 0, 0]))  # Second sample, first feature, lower bound
         self.assertTrue(np.isnan(intervals_missing[2, 0, 1]))  # Third sample, first feature, upper bound
 
-    def test_validate_intervals(self):
-        """Test the validate_intervals method."""
-        # Test with valid intervals
-        interval_data = IntervalData(self.sample_data)
-        validated = interval_data.validate_intervals()
-        self.assertIs(validated, interval_data)  # Should return self if no fixing needed
-        
-        # Test with invalid intervals and no fixing
+    def test_fix_inverted_intervals(self):
+        """Inverted intervals are fixed by InvertedIntervalHandler (validate_intervals was removed)."""
         invalid_data = IntervalData(self.data_with_invalid)
-        validated = invalid_data.validate_intervals(fix_invalid=False)
-        self.assertIs(validated, invalid_data)  # Should return self if not fixing
-        
-        # Test with invalid intervals and fixing
-        fixed = invalid_data.validate_intervals(fix_invalid=True)
-        self.assertIsInstance(fixed, IntervalData)  # Should return a new instance
-        
-        # Check that values were swapped
+        self.assertFalse(hasattr(invalid_data, "validate_intervals"))
+
+        fixed = InvertedIntervalHandler().fix_inverted_intervals(invalid_data, action="swap")
+        self.assertIsInstance(fixed, IntervalData)
         fixed_df = fixed.to_dataframe()
         self.assertEqual(fixed_df.loc[1, 'feature_1_lower'], 5.0)
         self.assertEqual(fixed_df.loc[1, 'feature_1_upper'], 6.0)
+        # Original object is untouched
+        self.assertEqual(invalid_data.data.loc[1, 'feature_1_lower'], 6.0)
+
+    def test_data_setter_resets_cache(self):
+        """Assigning .data replaces the DataFrame and recomputes features."""
+        interval_data = IntervalData(self.sample_data)
+        self.assertEqual(interval_data.features, ['feature_1', 'feature_2'])
+        interval_data.data = pd.DataFrame({'x_lower': [0.0], 'x_upper': [1.0]})
+        self.assertEqual(interval_data.features, ['x'])
+        self.assertEqual(interval_data.interval_pairs, [('x_lower', 'x_upper')])
+        with self.assertRaises(ValueError):
+            interval_data.data = [1, 2, 3]
 
     def test_features_extraction(self):
         """Test extraction of feature names."""
@@ -120,11 +119,11 @@ class TestIntervalData(unittest.TestCase):
         self.assertIn('other_column', interval_data_extra.columns)
 
     def test_random_data_generation(self):
-        """Test the random_data class method."""
+        """Test the make_random_data class method."""
         # Generate random data
         n_samples = 10
         n_features = 3
-        random_interval_data = IntervalData.random_data(n_samples, n_features)
+        random_interval_data = IntervalData.make_random_data(n_samples, n_features)
         
         # Check if it's a valid IntervalData object
         self.assertIsInstance(random_interval_data, IntervalData)
@@ -178,18 +177,11 @@ class TestIntervalData(unittest.TestCase):
         pd.testing.assert_frame_equal(df, self.sample_data)
 
     def test_check_missing_values(self):
-        """Test the _check_missing_values method."""
-        # Data without missing values
-        interval_data = IntervalData(self.sample_data)
-        self.assertFalse(interval_data.has_missing_values)
-        
-        # Data with missing values
-        interval_data_missing = IntervalData(self.data_with_missing)
-        self.assertTrue(interval_data_missing.has_missing_values)
-        
-        # Check that it returns a Python native bool
-        self.assertIs(type(interval_data.has_missing_values), bool)
-        self.assertIs(type(interval_data_missing.has_missing_values), bool)
+        """Missing values are detected by MissingValueImputor."""
+        imputor = MissingValueImputor()
+        self.assertFalse(imputor.has_missing_values(IntervalData(self.sample_data)))
+        self.assertTrue(imputor.has_missing_values(IntervalData(self.data_with_missing)))
+        self.assertIs(type(imputor.has_missing_values(IntervalData(self.sample_data))), bool)
 
 if __name__ == '__main__':
     unittest.main()

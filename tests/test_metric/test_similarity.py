@@ -5,7 +5,7 @@ from interClusLib.metric.similarity import (
     dice_similarity,
     bidirectional_similarity_min,
     bidirectional_similarity_prod,
-    marginal_similarity,
+    hedjazi_similarity,
     SIMILARITY_FUNCTIONS
 )
 
@@ -223,17 +223,17 @@ class TestSimilarityFunctions(unittest.TestCase):
             bidirectional_similarity_prod(self.overlapping_1d_2, self.overlapping_1d_1)
         )
 
-    def test_marginal_similarity_1d(self):
-        """Test marginal similarity for 1D intervals"""
+    def test_hedjazi_similarity_1d(self):
+        """Test Hedjazi similarity for 1D intervals"""
         # Identical intervals should have similarity 1.0
-        self.assertEqual(marginal_similarity(self.identical_1d, self.identical_1d), 1.0)
+        self.assertEqual(hedjazi_similarity(self.identical_1d, self.identical_1d), 1.0)
         
         # Overlapping intervals
         # Interval 1: [1, 5], Interval 2: [3, 7]
         # Intersection = [3, 5] = 2, Union = [1, 7] = 6, distance = 0, domain = 6
         # Marginal = 0.5 * (2/6 + 1 - 0/6) = 0.5 * (0.333... + 1) ≈ 0.667
         self.assertAlmostEqual(
-            marginal_similarity(self.overlapping_1d_1, self.overlapping_1d_2),
+            hedjazi_similarity(self.overlapping_1d_1, self.overlapping_1d_2),
             0.5 * (2.0/6.0 + 1.0),
             places=5
         )
@@ -243,14 +243,14 @@ class TestSimilarityFunctions(unittest.TestCase):
         # Intersection = 0, Union = 4, distance = 1, domain = 5
         # Marginal = 0.5 * (0/4 + 1 - 1/5) = 0.5 * (0 + 0.8) = 0.4
         self.assertEqual(
-            marginal_similarity(self.non_overlapping_1d_1, self.non_overlapping_1d_2),
+            hedjazi_similarity(self.non_overlapping_1d_1, self.non_overlapping_1d_2),
             0.5 * (0.0 + 1.0 - 1.0/5.0)
         )
         
         # Similarity should be symmetric
         self.assertEqual(
-            marginal_similarity(self.overlapping_1d_1, self.overlapping_1d_2),
-            marginal_similarity(self.overlapping_1d_2, self.overlapping_1d_1)
+            hedjazi_similarity(self.overlapping_1d_1, self.overlapping_1d_2),
+            hedjazi_similarity(self.overlapping_1d_2, self.overlapping_1d_1)
         )
 
     def test_similarity_functions_dictionary(self):
@@ -260,14 +260,14 @@ class TestSimilarityFunctions(unittest.TestCase):
         self.assertIn("dice", SIMILARITY_FUNCTIONS)
         self.assertIn("bidirectional_min", SIMILARITY_FUNCTIONS)
         self.assertIn("bidirectional_prod", SIMILARITY_FUNCTIONS)
-        self.assertIn("marginal", SIMILARITY_FUNCTIONS)
+        self.assertIn("hedjazi", SIMILARITY_FUNCTIONS)
         
         # Verify that the dictionary contains the right functions
         self.assertEqual(SIMILARITY_FUNCTIONS["jaccard"], jaccard_similarity)
         self.assertEqual(SIMILARITY_FUNCTIONS["dice"], dice_similarity)
         self.assertEqual(SIMILARITY_FUNCTIONS["bidirectional_min"], bidirectional_similarity_min)
         self.assertEqual(SIMILARITY_FUNCTIONS["bidirectional_prod"], bidirectional_similarity_prod)
-        self.assertEqual(SIMILARITY_FUNCTIONS["marginal"], marginal_similarity)
+        self.assertEqual(SIMILARITY_FUNCTIONS["hedjazi"], hedjazi_similarity)
         
         # Test that the functions in the dictionary work correctly
         self.assertEqual(
@@ -296,7 +296,7 @@ class TestSimilarityFunctions(unittest.TestCase):
         _ = dice_similarity(negative_interval_1d, self.overlapping_1d_1)
         _ = bidirectional_similarity_min(negative_interval_1d, self.overlapping_1d_1)
         _ = bidirectional_similarity_prod(negative_interval_1d, self.overlapping_1d_1)
-        _ = marginal_similarity(negative_interval_1d, self.overlapping_1d_1)
+        _ = hedjazi_similarity(negative_interval_1d, self.overlapping_1d_1)
         
         # Test with 3D intervals
         self.assertAlmostEqual(
