@@ -40,6 +40,15 @@ export interface DatasetSummary {
   preview: { label: string; intervals: Interval[]; reference: Record<string, unknown> }[]
 }
 
+export interface Version {
+  id: string
+  parent_id: string | null
+  step: Step | null
+  report: Record<string, unknown> | null
+  n_samples: number
+  created: number
+}
+
 export interface IntervalsPayload {
   features: string[]
   labels: string[]

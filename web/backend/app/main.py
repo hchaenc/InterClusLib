@@ -107,6 +107,11 @@ def rename(dataset_id: str, body: RenameBody):
     return data.summary(data.rename_columns(data.get_dataset(dataset_id), body.columns))
 
 
+@app.get('/api/datasets/{dataset_id}/versions')
+def dataset_versions(dataset_id: str):
+    return data.versions(data.get_dataset(dataset_id))
+
+
 @app.post('/api/datasets/{dataset_id}/preprocess')
 def preprocess(dataset_id: str, body: PreprocessBody):
     return data.summary(data.preprocess(data.get_dataset(dataset_id), body.steps))

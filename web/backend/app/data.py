@@ -1,4 +1,5 @@
 """Loading, describing, checking and preprocessing data sets."""
+import json
 import io
 import math
 
@@ -154,18 +155,44 @@ def check(ds, metric=None):
     return clean({'ok': report.ok, 'counts': counts, 'findings': report.findings, 'metric': metric})
 
 
+def _same_step(a, b):
+    return json.dumps(a, sort_keys=True, default=str) == json.dumps(b, sort_keys=True, default=str)
+
+
+def find_child(ds, step):
+    """The version already made from ``ds`` by the same step, if any (the steps are deterministic)."""
+    for other in store.datasets.values():
+        if other.parent_id == ds.id and other.steps and _same_step(other.steps[-1], step):
+            return other
+    return None
+
+
 def derive(ds, data, name, step, report):
     child = Dataset(new_id('ds'), name, data, ds.source, parent_id=ds.id,
                     steps=ds.steps + [step], reports=ds.reports + [report])
     return store.add('datasets', child)
 
 
+def versions(ds):
+    """Every version of the loaded data that ``ds`` belongs to, parents before children."""
+    root = lineage_ids(ds)[0]
+    members = [d for d in store.datasets.values() if lineage_ids(d)[0] == root]
+    members.sort(key=lambda d: (len(d.steps), d.created))
+    return [clean({'id': d.id, 'parent_id': d.parent_id, 'step': d.steps[-1] if d.steps else None,
+                   'report': d.reports[-1] if d.reports else None, 'n_samples': int(len(d.data.data)),
+                   'created': d.created}) for d in members]
+
+
 def rename_columns(ds, renames):
     unknown = [c for c in renames if c not in ds.data.data.columns]
     if unknown:
         raise UserError(f"unknown columns: {unknown}")
+    step = {'op': 'rename', 'columns': dict(renames)}
+    existing = find_child(ds, step)
+    if existing is not None:
+        return existing
     data = IntervalData(ds.data.data.rename(columns=renames))
-    return derive(ds, data, ds.name, {'op': 'rename', 'columns': dict(renames)},
+    return derive(ds, data, ds.name, step,
                   {'op': 'rename', 'renamed': len(renames)})
 
 
@@ -199,17 +226,21 @@ def _apply_step(data, step):
 def preprocess(ds, steps):
     if not steps:
         raise UserError("give at least one step")
-    current = ds
+    # Compute every step first, so a failing step leaves no half-made versions behind.
+    import warnings
+    done, data = [], ds.data
     for step in steps:
-        import warnings
         with compute_lock, warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always')
             try:
-                data, report = _apply_step(current.data, step)
+                data, report = _apply_step(data, step)
             except UserError:
                 raise
             except Exception as exc:
                 raise UserError(f"{step.get('op')}: {exc}") from exc
-        report['warnings'] = [str(w.message) for w in caught]
-        current = derive(current, data, ds.name, dict(step), clean(report))
+        report['warnings'] = list(dict.fromkeys(str(w.message) for w in caught))
+        done.append((dict(step), data, clean(report)))
+    current = ds
+    for step, data, report in done:
+        current = find_child(current, step) or derive(current, data, ds.name, step, report)
     return current

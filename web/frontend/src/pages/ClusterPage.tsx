@@ -14,11 +14,16 @@ const DETAIL_LABELS: Record<string, string> = {
   bic: 'BIC', aic: 'AIC', n_parameters: 'Free parameters', quantization_error: 'Quantization error', topographic_error: 'Topographic error',
 }
 
+const pyValue = (v: unknown) => (v === null ? 'None' : Array.isArray(v) ? `(${v.join(', ')})` : String(v))
+
 export function stepLabel(s: Step): string {
   if (s.op === 'rename') return 'Column mapping'
-  if (s.op === 'impute') return `MissingValueImputer · ${s.action}`
+  if (s.op === 'impute') return `MissingValueImputer · ${s.action}${s.fill_value != null ? ` = ${s.fill_value}` : ''}`
   if (s.op === 'invert') return `InvertedIntervalHandler · ${s.action}`
-  if (s.op === 'normalize') return String(s.method)
+  if (s.op === 'normalize') {
+    const params = Object.entries((s.params as Record<string, unknown> | undefined) ?? {})
+    return `${s.method}${params.length ? `(${params.map(([k, v]) => `${k}=${pyValue(v)}`).join(', ')})` : ''}`
+  }
   return s.op
 }
 const stepsText = (steps: Step[]) => (steps.length ? steps.map(stepLabel).join(' → ') : 'no preprocessing')

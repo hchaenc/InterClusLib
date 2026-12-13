@@ -1,17 +1,57 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api'
 import type { AppCtx } from '../App'
-import type { CheckReport, Step } from '../types'
+import type { CheckReport, Param, Step, Version } from '../types'
 import { fmt } from '../colors'
+import { changedParams, initialValue, type FieldValue } from '../form'
+import { stepLabel } from './ClusterPage'
 
 const SKIP = 'skip'
 
-function describeStep(s: Step): string {
-  if (s.op === 'rename') return `Rename ${Object.keys((s.columns as object) ?? {}).length} columns`
-  if (s.op === 'impute') return `Missing values: ${s.action}`
-  if (s.op === 'invert') return `Inverted intervals: ${s.action}`
-  if (s.op === 'normalize') return String(s.method)
-  return s.op
+function reportText(r: Record<string, unknown> | null | undefined): string {
+  if (!r) return ''
+  const parts: string[] = []
+  if (r.missing_before != null) parts.push(`${r.missing_before} missing before`)
+  if (r.inverted_before != null) parts.push(`${r.inverted_before} inverted before`)
+  if (r.rows_before != null && r.rows_before !== r.rows_after) parts.push(`rows ${r.rows_before} → ${r.rows_after}`)
+  return parts.join(' · ')
+}
+
+function ParamInput({ p, value, onChange }: { p: Param; value: FieldValue; onChange: (v: FieldValue) => void }) {
+  return (
+    <label className="field" style={{ flex: '1 1 110px' }}>
+      <span><code>{p.name}</code> <span className="tiny">default {Array.isArray(p.default) ? p.default.join(', ') : String(p.default)}</span></span>
+      <input type="text" value={String(value)} onChange={e => onChange(e.target.value)} />
+    </label>
+  )
+}
+
+/** The versions of the loaded data as a tree: each child is its parent plus one step. */
+function VersionTree({ versions, current, runsOn, onSelect }: {
+  versions: Version[]; current: string; runsOn: (id: string) => number; onSelect: (id: string) => void
+}) {
+  const children = (id: string | null) => versions.filter(v => v.parent_id === id)
+  const roots = versions.filter(v => !versions.some(o => o.id === v.parent_id))
+  const node = (v: Version, depth: number): JSX.Element => {
+    const warnings = (v.report?.warnings as string[] | undefined) ?? []
+    const runs = runsOn(v.id)
+    return (
+      <div key={v.id}>
+        <button onClick={() => onSelect(v.id)} aria-current={v.id === current}
+          className={`step${v.id === current ? ' on' : ''}`}
+          style={{ marginLeft: depth * 14, width: `calc(100% - ${depth * 14}px)`, font: 'inherit', textAlign: 'left', cursor: 'pointer', background: v.id === current ? undefined : '#fff', marginBottom: 4 }}>
+          <span style={{ color: v.id === current ? 'var(--accent)' : '#9CA3AF' }}>{v.id === current ? '●' : '○'}</span>
+          <div>
+            <div className="t">{v.step ? stepLabel(v.step) : 'Loaded data'}</div>
+            <div className="tiny muted">{[`${v.n_samples} rows`, reportText(v.report), runs ? `${runs} run${runs > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ')}</div>
+            {warnings.map((w, i) => <div key={i} className="tiny" style={{ color: 'var(--warn-text)', marginTop: 2 }}>⚠ {w}</div>)}
+          </div>
+        </button>
+        {children(v.id).map(c => node(c, depth + 1))}
+      </div>
+    )
+  }
+  return <div>{roots.map(r => node(r, 0))}</div>
 }
 
 export default function DataPage({ ctx }: { ctx: AppCtx }) {
@@ -25,8 +65,16 @@ export default function DataPage({ ctx }: { ctx: AppCtx }) {
   const [impute, setImpute] = useState(SKIP)
   const [invert, setInvert] = useState(SKIP)
   const [normalize, setNormalize] = useState('MinMaxNormalizer')
+  const [fillValue, setFillValue] = useState('')
+  const [normValues, setNormValues] = useState<Record<string, Record<string, FieldValue>>>({})
+  const [versions, setVersions] = useState<Version[]>([])
+  const [notes, setNotes] = useState<string[]>([])
 
   useEffect(() => { api.examples().then(setExamples).catch(() => undefined) }, [])
+  useEffect(() => {
+    if (dataset) api.versions(dataset.id).then(setVersions).catch(e => setError(e.message))
+    else setVersions([])
+  }, [dataset])
 
   useEffect(() => {
     if (!dataset) { setReport(null); return }
@@ -48,11 +96,40 @@ export default function DataPage({ ctx }: { ctx: AppCtx }) {
   const hasRenames = Object.keys(renames).length > 0
   const normalized = dataset?.steps.some(s => s.op === 'normalize')
 
-  const preprocessSteps = (): Step[] => [
-    ...(impute !== SKIP ? [{ op: 'impute' as const, action: impute }] : []),
-    ...(invert !== SKIP ? [{ op: 'invert' as const, action: invert }] : []),
-    ...(normalize !== SKIP && !normalized ? [{ op: 'normalize' as const, method: normalize }] : []),
-  ]
+  const normSpec = meta.normalizers.find(n => n.name === normalize)?.params ?? []
+  const normValue = (p: Param) => normValues[normalize]?.[p.name] ?? initialValue(p)
+  let stepError: string | null = null
+  const preprocessSteps = (): Step[] => {
+    const steps: Step[] = []
+    if (impute !== SKIP) {
+      const step: Step = { op: 'impute', action: impute }
+      if (impute === 'fill_custom') {
+        const v = Number(fillValue)
+        if (fillValue.trim() === '' || Number.isNaN(v)) stepError = 'fill_custom needs a number to fill with'
+        else step.fill_value = v
+      }
+      steps.push(step)
+    }
+    if (invert !== SKIP) steps.push({ op: 'invert', action: invert })
+    if (normalize !== SKIP && !normalized) {
+      const step: Step = { op: 'normalize', method: normalize }
+      try {
+        const params = changedParams(normSpec, Object.fromEntries(normSpec.map(p => [p.name, normValue(p)])))
+        if (Object.keys(params).length) step.params = params
+      } catch (e) { stepError = (e as Error).message }
+      steps.push(step)
+    }
+    return steps
+  }
+  const planned = preprocessSteps()
+  const apply = () => act(async () => {
+    const next = await api.preprocess(dataset!.id, planned)
+    const added = next.reports.slice(dataset!.reports.length)
+    setNotes(added.flatMap(r => (r.warnings as string[] | undefined) ?? []))
+    setDataset(next)
+  })
+  const switchTo = (id: string) => act(async () => { setNotes([]); setDataset(await api.dataset(id)) })
+  const runsOn = (id: string) => ctx.runs.filter(r => r.dataset_id === id).length
 
   return (
     <div className="page">
@@ -97,6 +174,11 @@ export default function DataPage({ ctx }: { ctx: AppCtx }) {
                   {meta.missing_actions.filter(a => a !== 'ignore').map(a => <option key={a}>{a}</option>)}
                 </select>
               </label>
+              {impute === 'fill_custom' && (
+                <label className="field" style={{ marginTop: -4 }}><span><code>fill_value</code> · the value written into every missing bound</span>
+                  <input type="number" step="any" value={fillValue} onChange={e => setFillValue(e.target.value)} placeholder="required" />
+                </label>
+              )}
               <label className="field">Inverted intervals · InvertedIntervalHandler
                 <select value={invert} onChange={e => setInvert(e.target.value)}>
                   <option value={SKIP}>Skip</option>
@@ -108,21 +190,29 @@ export default function DataPage({ ctx }: { ctx: AppCtx }) {
                   <option value={SKIP}>{normalized ? 'Already normalized' : 'Skip'}</option>
                   {meta.normalizers.map(n => <option key={n.name}>{n.name}</option>)}
                 </select>
+                {normalized && <span className="tiny">To try another normalization, select the version before it under Versions.</span>}
               </label>
-              <button className="btn" disabled={busy || preprocessSteps().length === 0}
-                onClick={() => act(async () => setDataset(await api.preprocess(dataset.id, preprocessSteps())))}>{preprocessSteps().length === 0 ? 'Nothing to apply' : `Apply ${preprocessSteps().length} step${preprocessSteps().length === 1 ? '' : 's'}`}</button>
+              {!normalized && normalize !== SKIP && normSpec.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: -4 }}>
+                  {normSpec.map(p => <ParamInput key={p.name} p={p} value={normValue(p)}
+                    onChange={v => setNormValues(s => ({ ...s, [normalize]: { ...(s[normalize] ?? {}), [p.name]: v } }))} />)}
+                </div>
+              )}
+              {stepError && <div className="banner err">{stepError}</div>}
+              <button className="btn" disabled={busy || planned.length === 0 || stepError !== null} onClick={apply}>
+                {planned.length === 0 ? 'Nothing to apply' : `Apply ${planned.length} step${planned.length === 1 ? '' : 's'}`}</button>
+              {notes.length > 0 && (
+                <div className="banner warn"><strong>Library messages</strong>
+                  <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>{notes.map((n, i) => <li key={i}>{n}</li>)}</ul></div>
+              )}
             </div>
-            {dataset.steps.length > 0 && (
-              <div className="steps" style={{ marginTop: 12 }}>
-                <div className="label">APPLIED</div>
-                {dataset.steps.map((s, i) => {
-                  const r = dataset.reports[i] as Record<string, unknown> | undefined
-                  const rows = r && r.rows_before !== r.rows_after ? ` · rows ${r.rows_before} → ${r.rows_after}` : ''
-                  const found = r?.missing_before != null ? ` · ${r.missing_before} missing` : r?.inverted_before != null ? ` · ${r.inverted_before} inverted` : ''
-                  return <div className="step" key={i}><span style={{ color: '#16A34A' }}>✓</span><div><div className="t">{describeStep(s)}</div><div className="tiny muted">{found}{rows}</div></div></div>
-                })}
-              </div>
-            )}
+          </section>
+        )}
+
+        {dataset && versions.length > 0 && (
+          <section className="panel">
+            <div className="panel-head"><h2>Versions</h2><span className="small muted">select one to check it, cluster it, or branch from it</span></div>
+            <VersionTree versions={versions} current={dataset.id} runsOn={runsOn} onSelect={switchTo} />
           </section>
         )}
       </div>

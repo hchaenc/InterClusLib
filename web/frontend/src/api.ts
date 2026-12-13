@@ -1,5 +1,5 @@
 import type {
-  CheckReport, Comparison, DatasetSummary, IntervalsPayload, Job, Meta, Run, RunSummary, Step,
+  CheckReport, Comparison, DatasetSummary, IntervalsPayload, Job, Meta, Run, RunSummary, Step, Version,
 } from './types'
 
 export class ApiError extends Error {
@@ -41,6 +41,7 @@ export const api = {
     return request<DatasetSummary>('/api/datasets/upload', { method: 'POST', body: form })
   },
   dataset: (id: string) => request<DatasetSummary>(`/api/datasets/${id}`),
+  versions: (id: string) => request<Version[]>(`/api/datasets/${id}/versions`),
   intervals: (id: string) => request<IntervalsPayload>(`/api/datasets/${id}/intervals`),
   check: (id: string, metric?: string) =>
     request<CheckReport>(`/api/datasets/${id}/check${metric ? `?metric=${encodeURIComponent(metric)}` : ''}`),

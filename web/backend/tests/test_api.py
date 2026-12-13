@@ -263,3 +263,48 @@ def test_meta_marks_model_specific_figures():
     assert figs['HeatMap']['algorithms'] is None
     assert {p['name'] for p in figs['IntervalSOMPlot.prototypes']['params']} >= {'background', 'features'}
     assert 'matrix' not in {p['name'] for p in figs['HeatMap']['params']}
+
+
+def test_fill_custom_and_normalizer_parameters():
+    ds = ok(client.post('/api/datasets/examples/china_modified'))
+    r = client.post(f"/api/datasets/{ds['id']}/preprocess", json={'steps': [{'op': 'impute', 'action': 'fill_custom'}]})
+    assert r.status_code == 422 and 'fill_value' in r.json()['detail']
+    done = ok(client.post(f"/api/datasets/{ds['id']}/preprocess", json={'steps': [
+        {'op': 'impute', 'action': 'fill_custom', 'fill_value': 0},
+        {'op': 'invert', 'action': 'swap'},
+        {'op': 'normalize', 'method': 'MinMaxNormalizer', 'params': {'feature_range': [-1, 1]}}]}))
+    X = np.asarray(ok(client.get(f"/api/datasets/{done['id']}/intervals"))['intervals'])
+    assert X.min() == pytest.approx(-1) and X.max() == pytest.approx(1)
+    run = ok(client.post('/api/runs', json={'dataset_id': done['id'], 'algorithm': 'IntervalKMeans', 'params': {}}))
+    code = client.get(f"/api/runs/{run['id']}/export/code").text
+    assert "fill_value=0" in code and "feature_range=(-1, 1)" in code
+
+
+def test_failed_step_leaves_no_versions():
+    ds = ok(client.post('/api/datasets/examples/china_modified'))
+    r = client.post(f"/api/datasets/{ds['id']}/preprocess", json={'steps': [
+        {'op': 'impute', 'action': 'fill_mean'}, {'op': 'normalize', 'method': 'Nope'}]})
+    assert r.status_code == 422
+    assert len(ok(client.get(f"/api/datasets/{ds['id']}/versions"))) == 1
+
+
+def test_versions_form_a_tree_and_identical_steps_are_reused():
+    root = ok(client.post('/api/datasets/examples/china_temp'))
+    a = ok(client.post(f"/api/datasets/{root['id']}/preprocess", json={'steps': [{'op': 'normalize', 'method': 'MinMaxNormalizer'}]}))
+    again = ok(client.post(f"/api/datasets/{root['id']}/preprocess", json={'steps': [{'op': 'normalize', 'method': 'MinMaxNormalizer'}]}))
+    assert again['id'] == a['id']
+    b = ok(client.post(f"/api/datasets/{root['id']}/preprocess", json={'steps': [{'op': 'normalize', 'method': 'ZScoreNormalizer'}]}))
+    c = ok(client.post(f"/api/datasets/{root['id']}/preprocess", json={'steps': [
+        {'op': 'normalize', 'method': 'MinMaxNormalizer', 'params': {'feature_range': [0, 10]}}]}))
+    assert len({a['id'], b['id'], c['id']}) == 3
+    versions = ok(client.get(f"/api/datasets/{b['id']}/versions"))
+    assert [v['id'] for v in versions][0] == root['id'] and len(versions) == 4
+    assert {v['parent_id'] for v in versions[1:]} == {root['id']}
+    assert versions[0]['step'] is None and versions[1]['step']['op'] == 'normalize'
+
+
+def test_preprocessing_warnings_are_reported():
+    ds = ok(client.post('/api/datasets/examples/china_modified'))
+    done = ok(client.post(f"/api/datasets/{ds['id']}/preprocess", json={'steps': [{'op': 'impute', 'action': 'drop_rows'}]}))
+    assert 'warnings' in done['reports'][-1]
+    assert done['reports'][-1]['rows_after'] < done['reports'][-1]['rows_before']
