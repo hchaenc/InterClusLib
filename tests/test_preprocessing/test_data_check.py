@@ -4,8 +4,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from interClusLib.IntervalData import IntervalData
-from interClusLib.preprocessing import (check_interval_data, InvertedIntervalHandler, MissingValueImputor,
+from interClusLib import IntervalData
+from interClusLib.preprocessing import (check_interval_data, InvertedIntervalHandler, MissingValueImputer,
                                         MinMaxNormalizer)
 from interClusLib.preprocessing.data_check import modified_z_scores, isolated_outliers
 
@@ -77,7 +77,7 @@ def test_value_problems_match_the_handlers():
     data = IntervalData(numeric)
     inv = InvertedIntervalHandler().check_intervals(data)
     assert inv["inverted_rows"] == check_interval_data(numeric).get("inverted")[0]["rows"]
-    mv = MissingValueImputor().check_missing_values(data)
+    mv = MissingValueImputer().check_missing_values(data)
     assert mv["missing_rows"] == sorted(r for f in check_interval_data(numeric).get("missing")
                                         + check_interval_data(numeric).get("infinite") for r in f["rows"])
 

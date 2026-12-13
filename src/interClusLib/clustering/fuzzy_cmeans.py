@@ -1,0 +1,491 @@
+import numpy as np
+from interClusLib.metric import distance_matrix
+from interClusLib.clustering.base import AbstractIntervalClustering
+import warnings
+import logging
+
+logger = logging.getLogger(__name__)
+
+class IntervalFuzzyCMeans(AbstractIntervalClustering):
+    """
+    Interval Fuzzy C-Means (IFCM & IFCMADC) for interval-valued data.
+    
+    This implementation features vectorized operations, efficient memory usage,
+    and improved convergence detection for better performance on large datasets.
+    
+    Key optimizations:
+    - Vectorized distance computations
+    - Efficient membership matrix updates
+    - Optimized adaptive weight calculations
+    - Early convergence detection
+    - Memory-efficient data structures
+    
+    Parameters
+    ----------
+    n_clusters : int, default=2
+        Number of clusters (C).
+    m : float, default=2.0
+        Fuzzifier parameter controlling fuzziness.
+    max_iter : int, default=100
+        Maximum number of iterations.
+    tol : float, default=1e-5
+        Convergence threshold for membership changes.
+    adaptive_weights : bool, default=False
+        If True, use IFCMADC method with adaptive weights k_i^j.
+    distance_func : str or callable, default='euclidean'
+        Distance function name or custom function.
+    is_similarity : bool, default=None
+        Whether custom function is similarity (True) or distance (False).
+    random_state : int, default=None
+        Random seed for reproducible results.
+
+    Notes
+    -----
+    Cluster centers are always updated as the membership-weighted mean of the lower bounds and of the upper bounds.
+    That is the exact minimizer only for ``distance_func='euclidean'``. With other distances or with
+    similarities, samples are assigned using the chosen measure but the center update is an
+    approximation, and the objective can increase between iterations.
+    """
+
+    def __init__(self,
+                 n_clusters=2,
+                 m=2.0,
+                 max_iter=100,
+                 tol=1e-5,
+                 adaptive_weights=False,
+                 distance_func="euclidean",
+                 is_similarity=None,
+                 random_state=None,
+                 **kwargs):
+        """Initialize the fuzzy c-means algorithm."""
+        super().__init__(n_clusters=n_clusters, distance_func=distance_func, 
+                        is_similarity=is_similarity, **kwargs)
+        
+        self.m = m
+        self.max_iter = max_iter
+        self.tol = tol
+        self.adaptive_weights = adaptive_weights
+        self.random_state = random_state
+
+        # Clustering state
+        self.U = None
+        self.centers_a = None  # shape (n_clusters, n_dims)
+        self.centers_b = None  # shape (n_clusters, n_dims)
+        self.k = None          # shape (n_clusters, n_dims) for adaptive weights
+        self.objective_ = None
+        self.n_iter_ = 0
+
+    def _init_membership_smart(self, n_samples, rng=None):
+        """
+        Smart initialization of membership matrix using K-means++ style approach.
+        This often leads to faster convergence than random initialization.
+        """
+        if rng is None:
+            rng = np.random.RandomState(self.random_state)
+        U = rng.rand(n_samples, self.n_clusters)
+        
+        # Add some structure to avoid completely random start
+        # Assign higher membership to nearest samples for each cluster
+        for i in range(self.n_clusters):
+            # Create some preference for different regions
+            preference = rng.randint(0, n_samples, size=n_samples // self.n_clusters)
+            U[preference, i] *= 1.5
+        
+        # Normalize rows to sum to 1
+        U = U / U.sum(axis=1, keepdims=True)
+        return U
+
+    def _update_centers(self, intervals):
+        """
+        Update cluster centers for improved performance.
+        
+        Updates both centers_a and centers_b using matrix operations
+        instead of nested loops.
+        """
+        n_samples, n_dims, _ = intervals.shape
+        
+        # Compute U^m once
+        U_m = self.U ** self.m  # shape (n_samples, n_clusters)
+        
+        # Compute denominators for all clusters at once
+        denom = U_m.sum(axis=0) + 1e-16  # shape (n_clusters,)
+        
+        # Vectorized computation using einsum for efficiency
+        # intervals shape: (n_samples, n_dims, 2)
+        # U_m shape: (n_samples, n_clusters)
+        
+        # Compute weighted sums for lower bounds (a)
+        weighted_sum_a = np.einsum('ijk,ic->cj', intervals[:, :, 0:1], U_m)
+        # Compute weighted sums for upper bounds (b)  
+        weighted_sum_b = np.einsum('ijk,ic->cj', intervals[:, :, 1:2], U_m)
+        
+        # Update centers
+        self.centers_a = (weighted_sum_a / denom[:, None]).squeeze()
+        self.centers_b = (weighted_sum_b / denom[:, None]).squeeze()
+        
+        # Ensure proper shape for single dimension case
+        if self.centers_a.ndim == 1:
+            self.centers_a = self.centers_a.reshape(-1, 1)
+            self.centers_b = self.centers_b.reshape(-1, 1)
+
+    def _convert_centers_to_intervals(self):
+        """Convert separate bounds to interval format efficiently."""
+        return np.stack([self.centers_a, self.centers_b], axis=2)
+
+    def _compute_distances(self, intervals):
+        """
+        Per-dimension distances between every sample and every cluster center.
+        
+        The distance function is applied to one dimension at a time (as a batch of 1-D intervals),
+        and similarities are converted to distances as 1 - similarity.
+        
+        Returns
+        -------
+        ndarray
+            Distance matrix of shape (n_samples, n_clusters, n_dims)
+        """
+        n_samples, n_dims, _ = intervals.shape
+        centers = self._convert_centers_to_intervals()  # (n_clusters, n_dims, 2)
+        func = self.distance_function
+
+        def one_dim(a, b):
+            # Batches stay (n, 1, 2); single samples are passed as one interval [lower, upper]
+            return func(a[0] if a.ndim == 2 else a, b[0] if b.ndim == 2 else b)
+
+        distances = np.empty((n_samples, self.n_clusters, n_dims))
+        for j in range(n_dims):
+            distances[:, :, j] = distance_matrix(one_dim, intervals[:, j:j + 1, :], centers[:, j:j + 1, :], self.isSim)
+        return distances
+
+    def _update_membership(self, distances):
+        """
+        Membership matrix update for improved performance.
+        
+        Uses advanced numpy operations to compute the membership matrix
+        efficiently without nested loops.
+        """
+        n_samples, n_clusters, n_dims = distances.shape
+        
+        # Squared distance to each center, summed over dimensions (with adaptive weights if enabled):
+        # D_ik = sum_j k_i^j * d_ikj^2  -- the same quantity the objective function uses.
+        if self.adaptive_weights and self.k is not None:
+            D = np.sum(self.k[None, :, :] * distances ** 2, axis=2)
+        else:
+            D = np.sum(distances ** 2, axis=2)
+
+        U = np.zeros((n_samples, n_clusters), dtype=np.float64)
+
+        # A sample that coincides with a center gets full membership in that center
+        zero_mask = D == 0
+        has_zero = np.any(zero_mask, axis=1)
+        if np.any(has_zero):
+            first_zero = np.argmax(zero_mask[has_zero], axis=1)
+            U[np.where(has_zero)[0], first_zero] = 1.0
+
+        # u_ik = 1 / sum_h (D_ik / D_hk)^(1/(m-1))   (de Carvalho 2007, IFCM / IFCMADC)
+        if np.any(~has_zero):
+            exponent = 1.0 / (self.m - 1)
+            D_nz = D[~has_zero]
+            ratios = D_nz[:, :, None] / D_nz[:, None, :]
+            U[~has_zero] = 1.0 / np.sum(ratios ** exponent, axis=2)
+
+        return U
+
+    def _compute_adaptive_weights(self, distances):
+        """
+        Computation of adaptive weights using efficient operations.
+        
+        Computes k_i^j = (∏_h sum_k u_ik^m * d_h^2)^(1/p) / (sum_k u_ik^m * d_j^2)
+        """
+        n_samples, n_clusters, n_dims = distances.shape
+        eps = 1e-16
+        
+        # Compute U^m efficiently
+        U_m = self.U ** self.m  # (n_samples, n_clusters)
+        
+        # Compute weighted distance sums: sum_k (u_ik^m * d_j^2)
+        # distances^2 and weight by membership
+        weighted_dist_sums = np.sum(
+            U_m[:, :, None] * (distances ** 2), axis=0
+        ) + eps  # (n_clusters, n_dims)
+        
+        # Compute geometric mean of weighted distance sums for numerator
+        # Use log-sum-exp trick for numerical stability
+        log_weighted_sums = np.log(weighted_dist_sums)
+        log_geom_mean = np.mean(log_weighted_sums, axis=1, keepdims=True)  # (n_clusters, 1)
+        
+        # Compute adaptive weights
+        log_k = log_geom_mean - log_weighted_sums
+        self.k = np.exp(log_k)
+        
+        # Clip to prevent extreme values
+        self.k = np.clip(self.k, 1e-6, 1e6)
+
+    def _compute_objective(self, distances):
+        """
+        Computation of the objective function.
+        
+        J = sum_i sum_k u_ik^m * sum_j k_i^j * d_kij^2
+        """
+        # Compute U^m
+        U_m = self.U ** self.m  # (n_samples, n_clusters)
+        
+        # Compute weighted distances
+        if self.adaptive_weights and self.k is not None:
+            weighted_distances = np.sum(self.k[None, :, :] * (distances ** 2), axis=2)
+        else:
+            weighted_distances = np.sum(distances ** 2, axis=2)
+        
+        # Compute objective function
+        objective = np.sum(U_m * weighted_distances)
+        return objective
+
+    def fit(self, intervals):
+        """Main fitting loop with enhanced convergence detection."""
+        intervals = np.asarray(intervals, dtype=np.float64)
+        n_samples, n_dims, _ = intervals.shape
+        
+        if n_samples < self.n_clusters:
+            raise ValueError(f"Number of samples ({n_samples}) must be >= n_clusters ({self.n_clusters})")
+        
+        # Initialize membership matrix
+        self.U = self._init_membership_smart(n_samples, rng=np.random.RandomState(self.random_state))
+        
+        # Initialize adaptive weights if needed
+        if self.adaptive_weights:
+            self.k = np.ones((self.n_clusters, n_dims))
+        
+        prev_objective = float('inf')
+        objectives = []
+        
+        logger.info(f"Starting Fuzzy C-Means with {n_samples} samples, {self.n_clusters} clusters...")
+        
+        for iteration in range(self.max_iter):
+            # Store previous membership for convergence check
+            prev_U = self.U.copy()
+            
+            # Update cluster centers
+            self._update_centers(intervals)
+            
+            # Compute distances
+            distances = self._compute_distances(intervals)
+            
+            # Update adaptive weights if enabled
+            if self.adaptive_weights:
+                self._compute_adaptive_weights(distances)
+            
+            # Update membership matrix
+            self.U = self._update_membership(distances)
+            
+            # Compute objective function
+            current_objective = self._compute_objective(distances)
+            objectives.append(current_objective)
+            
+            # Check convergence
+            membership_change = np.abs(self.U - prev_U).max()
+            objective_change = abs(current_objective - prev_objective) if prev_objective != float('inf') else float('inf')
+            
+            # Multiple convergence criteria
+            converged = (
+                membership_change < self.tol or
+                objective_change < self.tol * abs(prev_objective) or
+                (iteration > 10 and objective_change < 1e-8)
+            )
+            
+            if converged:
+                logger.info(f"Converged after {iteration + 1} iterations")
+                break
+            
+            prev_objective = current_objective
+            
+            # Progress indicator for large iterations
+            if iteration % 10 == 0 and iteration > 0:
+                logger.info(f"Iteration {iteration}: objective = {current_objective:.6f}, "
+                      f"membership change = {membership_change:.6f}")
+        
+        # Store final results
+        self.n_iter_ = iteration + 1
+        self.objective_ = current_objective
+        self.centroids_ = self._convert_centers_to_intervals()
+        self.labels_ = self.get_crisp_assignments()
+        self.train_data = intervals
+        
+        logger.info(f"Final objective: {self.objective_:.6f}")
+        return self
+
+    def predict(self, intervals):
+        """
+        Predict cluster memberships for new data.
+        
+        Parameters
+        ----------
+        intervals : ndarray
+            New interval data with shape (n_samples, n_dims, 2)
+            
+        Returns
+        -------
+        ndarray
+            Fuzzy membership matrix with shape (n_samples, n_clusters)
+        """
+        if self.centers_a is None:
+            raise RuntimeError("Model not fitted yet")
+        
+        intervals = np.asarray(intervals, dtype=np.float64)
+        
+        # Compute distances for new data
+        distances = self._compute_distances(intervals)
+        
+        # Compute membership matrix
+        U_new = self._update_membership(distances)
+        
+        return U_new
+
+    def predict_crisp(self, intervals):
+        """
+        Predict crisp cluster assignments for new data.
+        
+        Parameters
+        ----------
+        intervals : ndarray
+            New interval data with shape (n_samples, n_dims, 2)
+            
+        Returns
+        -------
+        ndarray
+            Crisp cluster labels with shape (n_samples,)
+        """
+        U_new = self.predict(intervals)
+        return np.argmax(U_new, axis=1)
+
+    def get_membership(self):
+        """Return final membership matrix after fit."""
+        if self.U is None:
+            raise RuntimeError("Model not fitted yet.")
+        return self.U
+
+    def get_centers(self):
+        """Return final cluster center intervals."""
+        if self.centers_a is None or self.centers_b is None:
+            raise RuntimeError("Model not fitted yet.")
+        return self.centers_a, self.centers_b
+
+    def get_objective(self):
+        """Return final objective function value."""
+        return self.objective_
+
+    def get_crisp_assignments(self):
+        """Get crisp cluster assignments from fuzzy memberships."""
+        if self.U is None:
+            raise RuntimeError("Model not fitted yet.")
+        return np.argmax(self.U, axis=1)
+
+    def compute_metrics_for_k_range(self, intervals, min_clusters=2, max_clusters=10,
+                               metrics=['silhouette', 'calinski_harabasz', 'davies_bouldin'],
+                               distance_func=None, m=None, max_iter=None, tol=None,
+                               adaptive_weights=None, random_state=None, n_init=3, **kwargs):
+        """
+        Compute evaluation metrics for multiple cluster numbers.
+        
+        Uses reduced n_init and faster metrics by default for better performance.
+        """
+        from interClusLib.evaluation import EVALUATION
+        
+        # Validate metrics
+        for metric in metrics:
+            if metric not in EVALUATION:
+                raise ValueError(f"Unknown metric: {metric}. Available: {list(EVALUATION.keys())}")
+        
+        # Use current parameters if not specified
+        distance_func = distance_func or self.distance_func
+        m = m or self.m
+        max_iter = max_iter or min(self.max_iter, 50)  # Limit iterations for faster evaluation
+        tol = tol or self.tol
+        adaptive_weights = adaptive_weights if adaptive_weights is not None else self.adaptive_weights
+        
+        
+        # A custom callable keeps this model's similarity flag only if it is the same function
+        metric_is_sim = self.isSim if distance_func is self.distance_func else bool(kwargs.get('is_similarity', False))
+        results = {metric: {} for metric in metrics}
+        
+        logger.info(f"Computing metrics for k={min_clusters} to {max_clusters} with {n_init} initializations each...")
+        
+        for k in range(min_clusters, max_clusters + 1):
+            logger.info(f"Processing k={k}...")
+            
+            best_objective = float('inf')
+            best_model = None
+            
+            # Multiple initializations
+            for init in range(n_init):
+                try:
+                    model = self.__class__(
+                        n_clusters=k,
+                        m=m,
+                        max_iter=max_iter,
+                        tol=tol,
+                        adaptive_weights=adaptive_weights,
+                        distance_func=distance_func,
+                        is_similarity=metric_is_sim,
+                        random_state=random_state + init if random_state is not None else None
+                    )
+                    
+                    model.fit(intervals)
+                    
+                    if model.get_objective() < best_objective:
+                        best_objective = model.get_objective()
+                        best_model = model
+                        
+                except Exception as e:
+                    warnings.warn(f"Error in k={k}, init={init}: {e}")
+            
+            if best_model is None:
+                warnings.warn(f"Failed to fit k={k}")
+                continue
+            
+            # Compute metrics
+            labels = best_model.get_crisp_assignments()
+            centroids = best_model.centroids_
+            
+            for metric_name in metrics:
+                try:
+                    metric_func = EVALUATION[metric_name]
+                    metric_value = metric_func(
+                        data=intervals,
+                        labels=labels,
+                        centers=centroids,
+                        metric=distance_func,
+                        is_similarity=metric_is_sim
+                    )
+                    results[metric_name][k] = metric_value
+                except Exception as e:
+                    warnings.warn(f"Error computing {metric_name} for k={k}: {e}")
+        
+        return results
+
+    def cluster_and_return(self, data, k):
+        """
+        Clustering for single k value.
+        """
+        model = self.__class__(
+            n_clusters=k,
+            m=self.m,
+            max_iter=self.max_iter,
+            tol=self.tol,
+            adaptive_weights=self.adaptive_weights,
+            distance_func=self.distance_func,
+            is_similarity=self.isSim if hasattr(self, 'isSim') else None,
+            random_state=self.random_state
+        )
+        model.fit(data)
+        return model.get_crisp_assignments(), model.centroids_
+
+    def get_performance_stats(self):
+        """Get performance statistics."""
+        return {
+            'n_clusters': self.n_clusters,
+            'n_iterations': getattr(self, 'n_iter_', 'Not fitted'),
+            'final_objective': getattr(self, 'objective_', 'Not fitted'),
+            'adaptive_weights': self.adaptive_weights,
+            'fuzzifier_m': self.m,
+            'distance_function': self.distance_func
+        }

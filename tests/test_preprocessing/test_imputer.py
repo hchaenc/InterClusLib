@@ -3,8 +3,8 @@ import io
 import contextlib
 import numpy as np
 import pandas as pd
-from interClusLib.IntervalData import IntervalData
-from interClusLib.preprocessing import MissingValueImputor
+from interClusLib import IntervalData
+from interClusLib.preprocessing import MissingValueImputer
 
 
 def quiet(func, *args, **kwargs):
@@ -14,7 +14,7 @@ def quiet(func, *args, **kwargs):
 
 
 class TestMissingValueImputor(unittest.TestCase):
-    """Test suite for MissingValueImputor."""
+    """Test suite for MissingValueImputer."""
 
     def setUp(self):
         self.df = pd.DataFrame({
@@ -25,7 +25,7 @@ class TestMissingValueImputor(unittest.TestCase):
         })
         self.data = IntervalData(self.df)
         self.clean = IntervalData(pd.DataFrame({'a_lower': [1.0, 2.0], 'a_upper': [3.0, 4.0]}))
-        self.imputor = MissingValueImputor()
+        self.imputor = MissingValueImputer()
 
     def test_check_missing_values(self):
         res = self.imputor.check_missing_values(self.data)

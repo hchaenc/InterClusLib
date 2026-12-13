@@ -19,7 +19,7 @@ Install the development version from source:
 ```bash
 git clone https://github.com/hchaenc/InterClusLib.git
 cd InterClusLib
-pip install -e .
+pip install -e .            # add [excel] for Excel files, [test] for pytest
 ```
 
 The package is not yet published on PyPI.
@@ -31,11 +31,11 @@ Installed automatically by `pip install`:
 - NumPy
 - pandas
 - SciPy
-- scikit-learn (used by the L method)
+- scikit-learn (1.2 or later)
 - matplotlib
-- seaborn (used by `HeatMap`)
+- openpyxl, only for `IntervalData.from_excel` / `save_to_excel` (`pip install -e ".[excel]"`)
 
-The test suite is run with Python 3.12, NumPy 1.26, pandas 2.2, SciPy 1.13, scikit-learn 1.4, matplotlib 3.10 and seaborn 0.13.
+The test suite is run with Python 3.12, NumPy 1.26, pandas 2.2, SciPy 1.13, scikit-learn 1.4 and matplotlib 3.10. The minimum versions in `pyproject.toml` are the oldest releases that have the functions the library uses; they have not been tested.
 
 ## Data format
 
@@ -44,33 +44,37 @@ All algorithms work on a NumPy array of shape `(n_samples, n_dims, 2)`, where th
 `IntervalData` wraps a pandas DataFrame whose interval columns are named `<feature>_lower` and `<feature>_upper` (case-insensitive). Other columns are kept but ignored. `get_intervals()` returns the array.
 
 ```python
-from interClusLib.IntervalData import IntervalData
+from interClusLib import IntervalData
+from interClusLib.datasets import load_china_temp, make_interval_blobs
 
-data = IntervalData.from_csv("examples/ChinaModified.csv")   # columns Season_1_lower, Season_1_upper, ...
+# data = IntervalData.from_csv("my_data.csv", index_col=0)  # your own data
+data = load_china_temp()                                     # an example data set: features T1 ... T4
 data.summary()
-X = data.get_intervals()                                     # shape (n_samples, 4, 2)
+X = data.get_intervals()                                     # shape (899, 4, 2)
 
 # Synthetic data for experiments
-blobs = IntervalData.make_interval_blobs(n_samples=300, n_clusters=3, n_dims=4, random_state=0)
+blobs = make_interval_blobs(n_samples=300, n_clusters=3, n_dims=4, random_state=0)
 ```
+
+Only complete pairs count as features: a `<feature>_lower` column without its `<feature>_upper` partner is ignored (`check_interval_data` reports it).
 
 ## Quick Start
 
 Run from the repository root:
 
 ```python
-from interClusLib.IntervalData import IntervalData
-from interClusLib.preprocessing import InvertedIntervalHandler, MissingValueImputor, MinMaxNormalizer
+from interClusLib.datasets import load_china_modified
+from interClusLib.preprocessing import InvertedIntervalHandler, MissingValueImputer, MinMaxNormalizer
 from interClusLib.clustering import IntervalKMeans
-from interClusLib.cluster_number_analysis import LMethod
+from interClusLib.model_selection import LMethod
 from interClusLib.visualization import IntervalParallelCoordinates
 
 # Load the example data (it contains inverted intervals and missing values on purpose)
-raw = IntervalData.from_csv("examples/ChinaModified.csv")
+raw = load_china_modified()     # 135 rows with missing values and inverted intervals
 
 # Preprocessing
 data = InvertedIntervalHandler().fix_inverted_intervals(raw, action="swap")
-data = MissingValueImputor().fix_missing_values(data, action="fill_mean")
+data = MissingValueImputer().fix_missing_values(data, action="fill_mean")
 data = MinMaxNormalizer().fit_transform(data)
 X = data.get_intervals()
 
@@ -179,7 +183,7 @@ Like MAINT.Data, EM runs that end in a spurious solution are discarded: a mixing
 
 EM is started `n_init` times (default 10): the first run from a K-Means partition and the others from k randomly chosen samples as centers (`init="mixed"`), all on standardized MidPoint/LogRange features. In `select()`, the restricted configurations are also started from the unrestricted solution, as MAINT.Data does. These starting rules and `reg_covar` (added to the covariance diagonals) are this library's own choices.
 
-**Checked against MAINT.Data 2.8.0** on its ChinaTemp data (the same 899 observations as `examples/ChinaTemp.csv`), for k = 1–5, all four configurations, homoscedastic and heteroscedastic (40 models):
+**Checked against MAINT.Data 2.8.0** on its ChinaTemp data (the same 899 observations as `load_china_temp()`), for k = 1–5, all four configurations, homoscedastic and heteroscedastic (40 models):
 
 - With MAINT.Data's fitted parameters, this implementation gives the same log-likelihood (difference < 1e-10) and BIC, the covariance matrices have zeros exactly where the configuration requires, and one M-step from MAINT.Data's posterior probabilities reproduces its parameters (relative difference < 1e-14).
 - Fitted from scratch, both select the same model (heteroscedastic, configuration 1, k = 5). EM is a local method, so the optima found differ per model: with three different random seeds this implementation reached a higher log-likelihood than MAINT.Data for 21–23 of the 40 models and a lower one for 0–2 (by at most 10).
@@ -317,17 +321,17 @@ An interval with lower > upper by no more than `tolerance` (default 1e-10) is tr
 #### Missing values
 
 ```python
-from interClusLib.preprocessing import MissingValueImputor
+from interClusLib.preprocessing import MissingValueImputer
 
-imputor = MissingValueImputor()
+imputer = MissingValueImputer()
 
-results = imputor.check_missing_values(fixed)
+results = imputer.check_missing_values(fixed)
 print(f"Found {results['total_missing']} missing intervals")
 
-imputed = imputor.fix_missing_values(fixed, action="fill_mean")
+imputed = imputer.fix_missing_values(fixed, action="fill_mean")
 
 # Or check, report and fix in one call
-imputed = MissingValueImputor.validate_and_fix(fixed, action="fill_mean", show_report=True)
+imputed = MissingValueImputer.validate_and_fix(fixed, action="fill_mean", show_report=True)
 ```
 
 Available actions:
@@ -447,10 +451,10 @@ Each rectangle is then projected with interval arithmetic; the result is exactly
 
 In every embedding each sample becomes a point; interval widths only enter through the distances.
 
-### Choosing the number of clusters (`cluster_number_analysis` module)
+### Choosing the number of clusters (`model_selection` module)
 
 ```python
-from interClusLib.cluster_number_analysis import ElbowMethod, LMethod, GapStatistic
+from interClusLib.model_selection import ElbowMethod, LMethod, GapStatistic
 
 # Elbow method: point of maximum curvature of the distortion curve
 elbow = ElbowMethod(min_clusters=2, max_clusters=10)
@@ -480,8 +484,7 @@ All `visualize` methods are class methods and return the matplotlib figure and a
 ```python
 from interClusLib.visualization import Interval2d, Interval3d, IntervalRadarChart, Dendrogram
 from interClusLib.visualization import IntervalMidpointWidth, FuzzyMembershipPlot, IntervalSOMPlot
-from interClusLib.visualization import SilhouettePlot, IntervalPCAPlot, DistanceEmbeddingPlot
-from interClusLib.visualization.HeatMap import HeatMap
+from interClusLib.visualization import SilhouettePlot, IntervalPCAPlot, DistanceEmbeddingPlot, HeatMap
 
 fig, ax = Interval2d.visualize(intervals=X[:, :2], labels=kmeans.labels_, centroids=kmeans.centroids_[:, :2])
 fig, ax = Interval3d.visualize(intervals=X, labels=kmeans.labels_, centroids=kmeans.centroids_)   # first 3 dims
@@ -512,8 +515,8 @@ fig, ax, coords, info = DistanceEmbeddingPlot.visualize(model=kmeans, method="sm
 # Dendrogram of a fitted agglomerative model
 fig, ax, dendro = Dendrogram.visualize(agg.get_dendrogram_data(), truncate_mode="level", p=4)
 
-# Heat map of a distance matrix
-HeatMap.draw_heat_map(pairwise_distance(X[:50], metric="hausdorff"))
+# Heat map of a distance matrix; with labels, rows are grouped by cluster and the clusters outlined
+fig, ax, order = HeatMap.visualize(pairwise_distance(X[:50], metric="hausdorff"), labels=kmeans.labels_[:50])
 ```
 
 ## Messages and logging
@@ -535,35 +538,42 @@ The `examples` directory contains Jupyter notebooks:
 - `example_fuzzycmeans.ipynb`: Interval Fuzzy C-Means
 - `example_hierarchical.ipynb`: agglomerative clustering, dendrograms and plots
 
-and data sets:
+Example data sets (`interClusLib.datasets`, installed with the package):
 
-- `ChinaModified.csv`: seasonal temperature intervals for Chinese weather stations, in the `<feature>_lower` / `<feature>_upper` format, with some inverted intervals and missing values added to demonstrate preprocessing
-- `ChinaTemp.csv`: the original temperature data, with columns named `LB_T1` / `UB_T1`, ...; rename them to `T1_lower` / `T1_upper`, ... before loading it with `IntervalData`
+- `load_china_temp()`: quarterly temperature intervals of Chinese weather stations, 899 station-years and 4 features (T1–T4), the ChinaTemp data of the R package MAINT.Data; a `GeoReg` column gives the region
+- `load_china_modified()`: a 135-row sample of seasonal temperature intervals with missing values and inverted intervals added to demonstrate preprocessing
+- `make_interval_blobs()`, `make_random_data()`: synthetic data with and without clusters
 
 ## Project Structure
 
 ```
 InterClusLib/
-├── examples/                    # Example notebooks and data sets
-├── interClusLib/                # Main package
-│   ├── clustering/              # Clustering algorithms
-│   ├── cluster_number_analysis/ # Elbow method, L method, Gap statistic
-│   ├── decomposition/           # Interval PCA, MDS and t-SNE embeddings
-│   ├── evaluation/              # Evaluation indices
-│   ├── metric/                  # Distances and similarities
-│   ├── preprocessing/           # Inverted intervals, missing values, normalization
-│   ├── visualization/           # Plots
-│   └── IntervalData.py          # Interval data structure
-├── tests/                       # Unit tests
-├── setup.py                     # Installation script
+├── src/
+│   └── interClusLib/            # The package
+│       ├── interval_data.py     # IntervalData
+│       ├── clustering/          # Clustering algorithms (kmeans.py, kmedoids.py, som.py, ...)
+│       ├── metric/              # Distances and similarities
+│       ├── evaluation/          # Evaluation indices
+│       ├── model_selection/     # Choosing k: elbow, L method, gap statistic
+│       ├── preprocessing/       # Data check, inverted intervals, missing values, normalization
+│       ├── decomposition/       # Interval PCA, MDS and t-SNE embeddings
+│       ├── visualization/       # Plots
+│       └── datasets/            # Example data sets and generators
+├── tests/                       # Tests, one folder per subpackage
+├── examples/                    # Example notebooks
+├── pyproject.toml               # Package metadata and dependencies
 ├── README.md
 └── LICENSE
 ```
 
+The package is in `src/` (the "src layout"), so it can only be imported once it is installed: tests, notebooks and any application in this repository use the installed package, exactly as users do. Install it in editable mode (`pip install -e .`) so that changes to the source take effect without reinstalling.
+
+Module names are lowercase (PEP 8). The old names (`interClusLib.IntervalData`, `interClusLib.clustering.IntervalKMeans`, `interClusLib.cluster_number_analysis`, `MissingValueImputor`, ...) still work but issue a `DeprecationWarning`; import from the subpackages instead, e.g. `from interClusLib.clustering import IntervalKMeans`.
+
 ## Running Tests
 
 ```bash
-pip install pytest
+pip install -e ".[test]"     # once; the tests import the installed package
 pytest
 ```
 
@@ -605,4 +615,4 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## Acknowledgements
 
-InterClusLib builds on NumPy, pandas, SciPy, scikit-learn, matplotlib and seaborn.
+InterClusLib builds on NumPy, pandas, SciPy, scikit-learn and matplotlib.

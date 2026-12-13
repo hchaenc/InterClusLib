@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 import itertools
 
-from interClusLib.IntervalData import IntervalData
+from interClusLib import IntervalData
 from interClusLib.decomposition import IntervalPCA, distance_embedding, classical_mds, stress1
 
 # ------------------------------------------------------------------ reference values from R's RSDA

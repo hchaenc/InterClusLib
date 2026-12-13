@@ -1,8 +1,8 @@
 import unittest
 import pandas as pd
 import numpy as np
-from interClusLib.IntervalData import IntervalData
-from interClusLib.preprocessing import InvertedIntervalHandler, MissingValueImputor
+from interClusLib import IntervalData
+from interClusLib.preprocessing import InvertedIntervalHandler, MissingValueImputer
 
 class TestIntervalData(unittest.TestCase):
     """Test suite for the IntervalData class."""
@@ -48,7 +48,7 @@ class TestIntervalData(unittest.TestCase):
             IntervalData([1, 2, 3])
 
     def test_missing_values_are_kept(self):
-        """IntervalData keeps NaN as-is; missing-value handling lives in MissingValueImputor."""
+        """IntervalData keeps NaN as-is; missing-value handling lives in MissingValueImputer."""
         interval_data = IntervalData(self.data_with_missing)
         self.assertEqual(interval_data.data.isna().sum().sum(), 3)
 
@@ -177,8 +177,8 @@ class TestIntervalData(unittest.TestCase):
         pd.testing.assert_frame_equal(df, self.sample_data)
 
     def test_check_missing_values(self):
-        """Missing values are detected by MissingValueImputor."""
-        imputor = MissingValueImputor()
+        """Missing values are detected by MissingValueImputer."""
+        imputor = MissingValueImputer()
         self.assertFalse(imputor.has_missing_values(IntervalData(self.sample_data)))
         self.assertTrue(imputor.has_missing_values(IntervalData(self.data_with_missing)))
         self.assertIs(type(imputor.has_missing_values(IntervalData(self.sample_data))), bool)

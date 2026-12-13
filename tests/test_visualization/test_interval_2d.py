@@ -5,8 +5,8 @@ from unittest.mock import patch, MagicMock
 import matplotlib.patches as patches
 
 # Import the classes to test
-from interClusLib.visualization.AbstractIntervalVisualization import AbstractIntervalVisualization
-from interClusLib.visualization.Interval2d import Interval2d
+from interClusLib.visualization.base import AbstractIntervalVisualization
+from interClusLib.visualization.interval_2d import Interval2d
 
 
 class TestInterval2d(unittest.TestCase):

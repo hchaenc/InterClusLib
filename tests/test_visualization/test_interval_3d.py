@@ -6,8 +6,8 @@ from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 import warnings
 
 # Import the classes to test
-from interClusLib.visualization.AbstractIntervalVisualization import AbstractIntervalVisualization
-from interClusLib.visualization.Interval3d import Interval3d
+from interClusLib.visualization.base import AbstractIntervalVisualization
+from interClusLib.visualization.interval_3d import Interval3d
 
 
 class TestInterval3d(unittest.TestCase):

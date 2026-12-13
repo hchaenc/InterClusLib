@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from sklearn.metrics import silhouette_samples as sk_silhouette_samples
 
-from interClusLib.IntervalData import IntervalData
+from interClusLib import IntervalData
 from interClusLib.evaluation import silhouette_samples, silhouette_score
 from interClusLib.metric import distance_matrix, DISTANCE_FUNCTIONS, SIMILARITY_FUNCTIONS
 

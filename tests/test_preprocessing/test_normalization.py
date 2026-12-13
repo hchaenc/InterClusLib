@@ -3,7 +3,7 @@ import io
 import contextlib
 import numpy as np
 import pandas as pd
-from interClusLib.IntervalData import IntervalData
+from interClusLib import IntervalData
 from interClusLib.preprocessing import (
     MinMaxNormalizer,
     ZScoreNormalizer,

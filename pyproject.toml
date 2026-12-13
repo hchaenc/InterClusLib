@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "interClusLib"
+dynamic = ["version"]
+description = "Clustering, evaluation, preprocessing and visualization of interval-valued data"
+readme = "README.md"
+license = {text = "MIT"}
+authors = [{name = "Jiashu CHEN", email = "jiashuchen758@gmail.com"}]
+requires-python = ">=3.9"
+dependencies = [
+    "numpy>=1.21",
+    "pandas>=1.3",
+    "scipy>=1.7",
+    "scikit-learn>=1.2",     # MDS(normalized_stress=...) needs 1.2
+    "matplotlib>=3.5",
+]
+keywords = ["interval data", "symbolic data analysis", "clustering"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering",
+]
+
+[project.optional-dependencies]
+excel = ["openpyxl"]     # IntervalData.from_excel / save_to_excel
+test = ["pytest"]
+
+[project.urls]
+Repository = "https://github.com/hchaenc/InterClusLib"
+
+[tool.setuptools.dynamic]
+version = {attr = "interClusLib.__version__"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["interClusLib", "interClusLib.*"]
+
+[tool.setuptools.package-data]
+"interClusLib.datasets" = ["data/*.csv"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Tests import the installed package: run `pip install -e ".[test]"` first
