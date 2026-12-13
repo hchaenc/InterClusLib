@@ -32,15 +32,4 @@ EVALUATION_MAXIMIZE = {
 }
 
 # 指标描述字典
-EVALUATION_DESCRIPTIONS = {
-    'distortion': 'Distortion Score (lower is better)',
-    'silhouette': 'Silhouette Coefficient (higher is better)',
-    'calinski_harabasz': 'Calinski-Harabasz Index (higher is better)',
-    'davies_bouldin': 'Davies-Bouldin Index (lower is better)',
-    'dunn': 'Dunn Index (higher is better)',
-    'inertia': 'Inertia (lower is better)',
-    'ch_index': 'Calinski-Harabasz Index (higher is better)',
-    'db_index': 'Davies-Bouldin Index (lower is better)'
-}
-
 __all__ = ['calinski_harabasz_index', 'davies_bouldin_index', 'distortion_score', 'dunn_index', 'silhouette_score']

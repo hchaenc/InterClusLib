@@ -1,8 +1,5 @@
 import numpy as np
 import matplotlib.pyplot as plt
-import matplotlib.patches as mpatches
-import matplotlib as mpl
-from matplotlib.colors import to_rgba
 from interClusLib.visualization.AbstractIntervalVisualization import AbstractIntervalVisualization
 
 class IntervalRadarChart(AbstractIntervalVisualization):

@@ -66,7 +66,6 @@ def _dunn_index_vectorized(data, labels, distance_func, is_sim, unique_labels):
     """
     Vectorized Dunn Index computation using distance matrices.
     """
-    n_samples = len(data)
     
     # Compute full distance matrix
     distance_matrix = distance_func(data, data)

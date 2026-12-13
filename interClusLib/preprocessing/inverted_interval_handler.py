@@ -1,9 +1,8 @@
 import pandas as pd
 import numpy as np
 from interClusLib.IntervalData import IntervalData
-from typing import List, Tuple, Dict, Optional, Union
+from typing import Dict, Optional, Union
 from enum import Enum
-import warnings
 
 class InversionAction(Enum):
     """Actions to take when inverted intervals are found"""
@@ -212,7 +211,6 @@ class InvertedIntervalHandler:
             data_copy = data_copy.drop(index=rows_to_remove).reset_index(drop=True)
             print(f"Removed {len(rows_to_remove)} rows with inverted intervals.")
         
-        from __main__ import IntervalData
         return IntervalData(data_copy)
     
     def _set_inverted_to_nan(self, interval_data: 'IntervalData', 
@@ -232,7 +230,6 @@ class InvertedIntervalHandler:
         
         print(f"Set {nan_count} inverted intervals to NaN.")
         
-        from __main__ import IntervalData
         return IntervalData(data_copy)
     
     def print_report(self, interval_data: 'IntervalData', 
@@ -273,21 +270,7 @@ class InvertedIntervalHandler:
         else:
             print("✓ No inverted intervals detected!")
     
-    def has_missing_values(self, interval_data: 'IntervalData') -> bool:
-        """
-        Quick check if the data contains any missing values in interval columns
-        
-        Args:
-            interval_data: IntervalData instance to check
-            
-        Returns:
-            bool: True if any missing values found in interval columns
-        """
-        for lower_col, upper_col in interval_data.interval_pairs:
-            if (interval_data.data[lower_col].isna().any() or 
-                interval_data.data[upper_col].isna().any()):
-                return True
-        return False
+    def get_last_results(self) -> Optional[Dict]:
         """Get results from the last check_intervals call"""
         return self._last_check_results
     

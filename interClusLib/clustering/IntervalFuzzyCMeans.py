@@ -1,7 +1,4 @@
-import pandas as pd
 import numpy as np
-from numpy.random import RandomState
-from warnings import warn
 from interClusLib.clustering.AbstractIntervalClustering import AbstractIntervalClustering
 
 class IntervalFuzzyCMeans(AbstractIntervalClustering):
@@ -68,7 +65,6 @@ class IntervalFuzzyCMeans(AbstractIntervalClustering):
         self.centers_b = None  # shape (n_clusters, n_dims)
         self.k = None          # shape (n_clusters, n_dims) for adaptive weights
         self.objective_ = None
-        self.crisp_label = None
         self.n_iter_ = 0
 
     def _init_membership_smart(self, n_samples):
@@ -160,12 +156,6 @@ class IntervalFuzzyCMeans(AbstractIntervalClustering):
                     distances[k, i, j] = dist
         
         return distances
-
-    def _compute_distances_safe(self, intervals):
-        """
-        Safe distance computation - same logic as the main method.
-        """
-        return self._compute_distances(intervals)
 
     def _update_membership(self, distances):
         """

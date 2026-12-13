@@ -1,8 +1,6 @@
 import numpy as np
 import matplotlib.pyplot as plt
-from matplotlib.path import Path
 import matplotlib.patches as mpatches
-import matplotlib as mpl
 from interClusLib.visualization.AbstractIntervalVisualization import AbstractIntervalVisualization
 
 class IntervalParallelCoordinates(AbstractIntervalVisualization):

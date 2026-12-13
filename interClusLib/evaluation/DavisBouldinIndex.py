@@ -1,4 +1,3 @@
-from collections import defaultdict
 import numpy as np
 from interClusLib.metric import SIMILARITY_FUNCTIONS, DISTANCE_FUNCTIONS
 
@@ -67,7 +66,6 @@ def _davies_bouldin_vectorized(data, labels, centers, distance_func, is_sim, uni
     """
     Vectorized Davies-Bouldin Index computation.
     """
-    k = len(unique_labels)
     
     # Build cluster membership
     cluster_masks = {}
@@ -205,7 +203,6 @@ def _davies_bouldin_pairwise(data, labels, centers, distance_func, is_sim, uniqu
     for i, lab in enumerate(labels):
         cluster_map[lab].append(i)
     
-    k = len(unique_labels)
     
     # Compute S_i = average distance from each sample in cluster i to center i
     S = {}

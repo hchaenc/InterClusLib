@@ -1,5 +1,4 @@
 from abc import ABC, abstractmethod
-import numpy as np
 import inspect
 from interClusLib.metric import SIMILARITY_FUNCTIONS, DISTANCE_FUNCTIONS
 

@@ -227,8 +227,15 @@ class IntervalData:
     def data(self) -> pd.DataFrame:
         """Get the underlying DataFrame"""
         return self._data
-    
-    @property 
+
+    @data.setter
+    def data(self, value: pd.DataFrame) -> None:
+        """Replace the underlying DataFrame and reset cached column info"""
+        self._data = self._validate_data(value)
+        self._interval_pairs = None
+        self._features = None
+
+    @property
     def columns(self) -> List[str]:
         """Get all column names"""
         return self._data.columns.tolist()
@@ -307,27 +314,6 @@ class IntervalData:
         
         return np.array(interval_data).transpose((1, 0, 2))
     
-    
-    def validate_intervals(self, fix_invalid: bool = False) -> 'IntervalData':
-        """
-        Validate interval consistency - DEPRECATED
-        
-        This method is deprecated. Use preprocessing validation classes instead.
-        
-        Args:
-            fix_invalid: Whether to fix invalid intervals by swapping bounds
-            
-        Returns:
-            Self (unchanged)
-        """
-        import warnings
-        warnings.warn(
-            "IntervalData.validate_intervals() is deprecated. "
-            "Use preprocessing validation classes instead.",
-            DeprecationWarning,
-            stacklevel=2
-        )
-        return self
     
     def to_dataframe(self) -> pd.DataFrame:
         """Return copy of the underlying DataFrame"""

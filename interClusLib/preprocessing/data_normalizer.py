@@ -1,7 +1,7 @@
 from __future__ import annotations
 import pandas as pd
 import numpy as np
-from typing import Dict, Optional, Union, Tuple
+from typing import Optional, Tuple
 from interClusLib.IntervalData import IntervalData
 
 
@@ -20,7 +20,6 @@ class MinMaxNormalizer:
         self.global_min_ = {}
         self.global_max_ = {}
         self.fitted_ = False
-        self._last_check_results = None
     
     def fit(self, interval_data):
         """
@@ -199,7 +198,6 @@ class ZScoreNormalizer:
         self.mid_mean_ = {}
         self.mid_std_ = {}
         self.fitted_ = False
-        self._last_check_results = None
     
     def fit(self, interval_data):
         """
@@ -355,7 +353,6 @@ class MidpointWidthNormalizer:
         self.width_min_ = {}
         self.width_max_ = {}
         self.fitted_ = False
-        self._last_check_results = None
     
     def fit(self, interval_data):
         """
@@ -541,7 +538,6 @@ class RobustQuantileNormalizer:
         self.min_q_ = {}
         self.max_q_ = {}
         self.fitted_ = False
-        self._last_check_results = None
     
     def fit(self, interval_data):
         """

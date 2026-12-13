@@ -1,9 +1,7 @@
 import numpy as np
 import matplotlib.pyplot as plt
-from matplotlib.colors import to_rgba
 from scipy.cluster.hierarchy import dendrogram as scipy_dendrogram
 from scipy.cluster.hierarchy import fcluster
-import matplotlib.patches as patches
 from interClusLib.visualization.AbstractIntervalVisualization import AbstractIntervalVisualization
 
 class Dendrogram(AbstractIntervalVisualization):

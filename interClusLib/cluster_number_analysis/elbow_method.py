@@ -64,7 +64,6 @@ class ElbowMethod(ClusterEvaluationMethod):
         else:
             # Use maximum curvature method
             # Calculate curvature
-            dx_dt = np.gradient(x)
             dy_dt = np.gradient(y_smooth)
             d2y_dt2 = np.gradient(dy_dt)
             

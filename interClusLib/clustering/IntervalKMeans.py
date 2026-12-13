@@ -1,6 +1,4 @@
 import numpy as np
-from numpy.random import RandomState
-from warnings import warn
 from interClusLib.clustering.AbstractIntervalClustering import AbstractIntervalClustering
 
 class IntervalKMeans(AbstractIntervalClustering):

@@ -55,7 +55,6 @@ class IntervalAgglomerativeClustering(AbstractIntervalClustering):
         # Additional attributes for hierarchical clustering
         self.n_samples_ = None
         self.linkage_matrix_ = None
-        self._distance_matrix_cache = None
 
     def _compute_distance_matrix_vectorized(self, intervals):
         """
@@ -230,10 +229,6 @@ class IntervalAgglomerativeClustering(AbstractIntervalClustering):
         
         # Compute the distance matrix
         dist_matrix = self.compute_distance_matrix(intervals)
-        
-        # Cache distance matrix if computing full tree
-        if self.compute_full_tree:
-            self._distance_matrix_cache = dist_matrix
         
         # Prepare condensed distance matrix for SciPy
         condensed_dist = self._prepare_condensed_matrix(dist_matrix)

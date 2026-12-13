@@ -1,6 +1,4 @@
-import pandas as pd
 import numpy as np
-from collections import defaultdict
 from interClusLib.metric import SIMILARITY_FUNCTIONS, DISTANCE_FUNCTIONS
 
 def silhouette_score(data, labels, metric, centers=None) -> float:
