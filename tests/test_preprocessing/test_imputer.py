@@ -109,7 +109,8 @@ class TestMissingValueImputor(unittest.TestCase):
         fwd = quiet(self.imputor.fix_missing_values, self.data, action='fill_forward')
         self.assertEqual(fwd.data.loc[1, 'a_lower'], 1.0)
         self.assertEqual(fwd.data.loc[2, 'a_upper'], 5.0)
-        bwd = quiet(self.imputor.fix_missing_values, self.data, action='fill_backward')
+        with self.assertWarns(UserWarning):          # the last rows have no later value to copy
+            bwd = quiet(self.imputor.fix_missing_values, self.data, action='fill_backward')
         self.assertEqual(bwd.data.loc[1, 'a_lower'], 3.0)
         self.assertEqual(bwd.data.loc[2, 'a_upper'], 6.0)
 

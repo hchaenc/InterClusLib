@@ -1,4 +1,3 @@
-import pandas as pd
 import numpy as np
 from interClusLib.IntervalData import IntervalData
 from typing import Dict, Optional, Union
@@ -21,6 +20,11 @@ class InvertedIntervalHandler:
     
     Inverted intervals occur when the lower bound is greater than the upper bound,
     which violates the fundamental property of intervals.
+
+    Intervals with lower > upper by no more than `tolerance` are treated as rounding noise rather
+    than as inverted: they are not counted as inverted, but every action except 'ignore' sets both of
+    their bounds to their mean, so that no interval with lower > upper is left behind.
+    Rows with a missing or infinite bound are skipped (see MissingValueImputor).
     """
     
     def __init__(self, tolerance: float = 1e-10):
@@ -47,13 +51,15 @@ class InvertedIntervalHandler:
             - 'inverted_by_feature': dict, inverted count per feature
             - 'inverted_rows': list, row indices with inverted intervals
             - 'inverted_details': list of dicts with detailed information
+            - 'near_inverted_details': intervals with 0 < lower - upper <= tolerance (same keys)
         """
         results = {
             'has_inverted': False,
             'total_inverted': 0,
             'inverted_by_feature': {},
             'inverted_rows': set(),
-            'inverted_details': []
+            'inverted_details': [],
+            'near_inverted_details': [],
         }
         
         # Check each interval feature
@@ -66,6 +72,7 @@ class InvertedIntervalHandler:
                 results['inverted_by_feature'][feature] = feature_results['count']
                 results['inverted_rows'].update(feature_results['rows'])
                 results['inverted_details'].extend(feature_results['details'])
+            results['near_inverted_details'].extend(feature_results.get('near_details', []))
         
         # Convert set to sorted list for consistency
         results['inverted_rows'] = sorted(list(results['inverted_rows']))
@@ -87,27 +94,16 @@ class InvertedIntervalHandler:
         lower_values = interval_data.data[lower_col]
         upper_values = interval_data.data[upper_col]
         
-        # Skip rows with missing values
-        valid_mask = pd.notna(lower_values) & pd.notna(upper_values)
-        
-        if not valid_mask.any():
-            # No valid intervals to check
-            return {'count': 0, 'rows': [], 'details': []}
-        
-        # Among valid intervals, find inverted ones
-        valid_lower = lower_values[valid_mask]
-        valid_upper = upper_values[valid_mask]
-        
-        # Find inverted intervals (lower > upper + tolerance)
-        inverted_mask = valid_lower > (valid_upper + self.tolerance)
-        
-        # Row labels (DataFrame index) of inverted intervals; the fix methods address rows by label
-        inverted_rows = valid_lower.index[inverted_mask.to_numpy()]
-        
-        # Create detailed information
-        details = []
-        for row in inverted_rows:
-            details.append({
+        # Skip rows with missing or infinite values
+        lo = lower_values.to_numpy(dtype=float, na_value=np.nan)
+        up = upper_values.to_numpy(dtype=float, na_value=np.nan)
+        valid = np.isfinite(lo) & np.isfinite(up)
+        diff = np.where(valid, lo - up, -np.inf)
+
+        def describe(mask):
+            rows = lower_values.index[mask]
+            # Row labels (DataFrame index); the fix methods address rows by label
+            return rows, [{
                 'row': row,
                 'feature': feature,
                 'lower_column': lower_col,
@@ -115,12 +111,15 @@ class InvertedIntervalHandler:
                 'lower_value': lower_values.loc[row],
                 'upper_value': upper_values.loc[row],
                 'difference': lower_values.loc[row] - upper_values.loc[row]
-            })
-        
+            } for row in rows]
+
+        inverted_rows, details = describe(diff > self.tolerance)
+        _, near_details = describe((diff > 0) & (diff <= self.tolerance))
         return {
             'count': len(inverted_rows),
             'rows': inverted_rows.tolist(),
-            'details': details
+            'details': details,
+            'near_details': near_details,
         }
     
     def fix_inverted_intervals(self, interval_data: 'IntervalData', 
@@ -153,12 +152,15 @@ class InvertedIntervalHandler:
         # Check for inverted intervals
         check_results = self.check_intervals(interval_data)
         
-        if not check_results['has_inverted']:
-            logger.info("No inverted intervals found.")
-            return result_data
-        
         if action == InversionAction.IGNORE:
             logger.info(f"Ignoring {check_results['total_inverted']} inverted intervals.")
+            return result_data
+
+        if check_results['near_inverted_details']:
+            result_data = self._collapse_near_inverted(result_data, check_results['near_inverted_details'], inplace)
+
+        if not check_results['has_inverted']:
+            logger.info("No inverted intervals found.")
             return result_data
         
         # Apply the specified action
@@ -169,8 +171,25 @@ class InvertedIntervalHandler:
         elif action == InversionAction.SET_NAN:
             result_data = self._set_inverted_to_nan(result_data, check_results)
         
+        if inplace and result_data is not interval_data:
+            interval_data.data = result_data.data
+            return interval_data
         return result_data
     
+    @staticmethod
+    def _collapse_near_inverted(interval_data, details, inplace):
+        """Set both bounds of intervals inverted by no more than the tolerance to their mean."""
+        data_copy = interval_data.data.copy()
+        for d in details:
+            mean = (data_copy.at[d['row'], d['lower_column']] + data_copy.at[d['row'], d['upper_column']]) / 2
+            data_copy.at[d['row'], d['lower_column']] = mean
+            data_copy.at[d['row'], d['upper_column']] = mean
+        logger.info(f"Set {len(details)} interval(s) inverted within the tolerance to a single point.")
+        if inplace:
+            interval_data.data = data_copy
+            return interval_data
+        return IntervalData(data_copy)
+
     def _swap_inverted_intervals(self, interval_data: 'IntervalData', 
                                check_results: Dict) -> 'IntervalData':
         """Swap lower and upper bounds for inverted intervals"""
@@ -197,12 +216,12 @@ class InvertedIntervalHandler:
     
     def _remove_inverted_rows(self, interval_data: 'IntervalData', 
                             check_results: Dict) -> 'IntervalData':
-        """Remove rows containing inverted intervals"""
+        """Remove rows containing inverted intervals. The remaining rows keep their original index labels."""
         data_copy = interval_data.data.copy()
         rows_to_remove = check_results['inverted_rows']
         
         if rows_to_remove:
-            data_copy = data_copy.drop(index=rows_to_remove).reset_index(drop=True)
+            data_copy = data_copy.drop(index=rows_to_remove)
             logger.info(f"Removed {len(rows_to_remove)} rows with inverted intervals.")
         
         return IntervalData(data_copy)

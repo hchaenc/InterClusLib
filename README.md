@@ -287,6 +287,8 @@ fixed = handler.fix_inverted_intervals(raw, action="swap")
 fixed = InvertedIntervalHandler.validate_and_fix(raw, action="swap", show_report=True)
 ```
 
+An interval with lower > upper by no more than `tolerance` (default 1e-10) is treated as rounding noise. It is not counted as inverted, but every action except `ignore` sets both of its bounds to their mean, so no inverted interval is left behind. Rows with a missing or infinite bound are skipped. `remove` keeps the original index labels of the remaining rows.
+
 #### Missing values
 
 ```python
@@ -307,13 +309,15 @@ Available actions:
 
 | Action | What it does |
 |---|---|
-| `drop_rows` | Drop rows with a missing bound (default) |
-| `fill_mean`, `fill_median`, `fill_mode` | Use the mean / median / mode of the midpoints and widths of the complete intervals of the same feature. A missing interval gets `midpoint ± width/2`; a missing single bound gets the other bound ∓ width. The result is never inverted. |
-| `fill_forward`, `fill_backward` | Forward / backward fill each bound column |
+| `drop_rows` | Drop rows with a missing bound (default); the remaining rows keep their original index labels |
+| `fill_mean`, `fill_median`, `fill_mode` | Use the mean / median / mode of the midpoints and widths of the complete intervals of the same feature. A missing interval gets `midpoint ± width/2`; a missing single bound gets the other bound ∓ width. The result is never inverted. The mode needs repeated values: for continuous data, where no value repeats, `fill_mode` warns and uses the median. |
+| `fill_forward`, `fill_backward` | Forward / backward fill each bound column (meaningful only when the row order means something, e.g. time). A warning reports missing values left in the first / last rows |
 | `fill_custom` | Fill with `fill_value` |
 | `ignore` | Keep the missing values |
 
 The column-wise actions (`fill_forward`, `fill_backward`, `fill_custom`) can create inverted intervals; a warning is issued when they do.
+
+Infinite bounds (±inf) count as missing: they are reported by `check_missing_values` and replaced or dropped by every action except `ignore`. With `inplace=True`, both handlers modify and return the object passed in.
 
 #### Normalization
 
@@ -333,6 +337,8 @@ original = z_score.inverse_transform(data_z)
 | `ZScoreNormalizer` | Both bounds mapped to `(x − mean) / std`, with mean and std of the midpoints | Yes |
 | `RobustQuantileNormalizer` | Quantile-based scaling | See its docstring |
 | `MidpointWidthNormalizer` | Midpoints and widths min-max scaled separately | No |
+
+Normalizers compute their parameters on the bounds that are present, keep missing bounds missing, and refuse infinite or non-numeric bounds (impute them first). `transform` and `inverse_transform` raise an error for an interval feature that was not seen during `fit`, instead of leaving it unscaled.
 
 `MinMaxNormalizer` and `ZScoreNormalizer` apply the same affine map to both bounds, so Jaccard, Dice, bidirectional and Hedjazi similarities are exactly the same before and after normalization. `MidpointWidthNormalizer` changes how much intervals overlap; avoid it when clustering with a similarity.
 

@@ -4,6 +4,38 @@ import numpy as np
 from interClusLib.IntervalData import IntervalData
 
 
+def _paired_features(interval_data):
+    """Features that have both a lower and an upper column."""
+    out = []
+    for feature in interval_data.features:
+        lower_col, upper_col = interval_data.get_feature_columns(feature)
+        if lower_col and upper_col:
+            out.append(feature)
+    return out
+
+
+def _check_finite(interval_data):
+    """Infinite bounds would turn the fitted ranges / means into inf and the output into NaN."""
+    for lower_col, upper_col in interval_data.interval_pairs:
+        for col in (lower_col, upper_col):
+            try:
+                values = interval_data.data[col].to_numpy(dtype=float, na_value=np.nan)
+            except (TypeError, ValueError):
+                raise ValueError(f"Column '{col}' contains non-numeric values") from None
+            if np.isinf(values).any():
+                raise ValueError(f"Column '{col}' contains infinite values. Replace them first: "
+                                 "MissingValueImputor treats ±inf as missing.")
+
+
+def _check_features(fitted, interval_data):
+    """Refuse data with interval features the normalizer was not fitted on (they would stay unscaled)."""
+    unseen = [f for f in _paired_features(interval_data) if f not in fitted]
+    if unseen:
+        raise ValueError(f"Features {unseen} were not seen during fit, so they cannot be transformed. "
+                         f"Fitted features: {list(fitted)}")
+    _check_finite(interval_data)
+
+
 class MinMaxNormalizer:
     """
     Min-Max normalization for IntervalData while preserving interval relationships.
@@ -15,11 +47,16 @@ class MinMaxNormalizer:
     """
     
     def __init__(self, feature_range=(0, 1)):
+        if len(feature_range) != 2 or not feature_range[0] < feature_range[1]:
+            raise ValueError(f"feature_range must be (min, max) with min < max, got {feature_range}")
         self.feature_range = feature_range
         self.global_min_ = {}
         self.global_max_ = {}
         self.fitted_ = False
     
+    def _fitted_features(self):
+        return self.global_min_
+
     def fit(self, interval_data):
         """
         Fit the normalizer to IntervalData.
@@ -34,6 +71,7 @@ class MinMaxNormalizer:
         self : MinMaxNormalizer
             Fitted normalizer
         """
+        _check_finite(interval_data)
         for feature in interval_data.features:
             lower_col, upper_col = interval_data.get_feature_columns(feature)
             
@@ -74,6 +112,7 @@ class MinMaxNormalizer:
         """
         if not self.fitted_:
             raise RuntimeError("Normalizer must be fitted before transform")
+        _check_features(self._fitted_features(), interval_data)
         
         if inplace:
             result_data = interval_data
@@ -92,9 +131,9 @@ class MinMaxNormalizer:
                 range_val = global_max - global_min
                 
                 if range_val == 0:
-                    # Handle constant values
-                    data_copy[lower_col] = min_new
-                    data_copy[upper_col] = min_new
+                    # Constant feature: every present bound maps to min_new (missing bounds stay missing)
+                    data_copy.loc[pd.notna(data_copy[lower_col]), lower_col] = min_new
+                    data_copy.loc[pd.notna(data_copy[upper_col]), upper_col] = min_new
                 else:
                     # Transform lower bounds
                     valid_lower_mask = pd.notna(data_copy[lower_col])
@@ -128,6 +167,7 @@ class MinMaxNormalizer:
         """
         if not self.fitted_:
             raise RuntimeError("Normalizer must be fitted before inverse_transform")
+        _check_features(self._fitted_features(), normalized_data)
         
         data_copy = normalized_data.data.copy()
         min_new, max_new = self.feature_range
@@ -155,9 +195,9 @@ class MinMaxNormalizer:
                         range_val / (max_new - min_new)
                     )
                 else:
-                    # Restore constant values
-                    data_copy[lower_col] = global_min
-                    data_copy[upper_col] = global_min
+                    # Restore constant values (missing bounds stay missing)
+                    data_copy.loc[pd.notna(data_copy[lower_col]), lower_col] = global_min
+                    data_copy.loc[pd.notna(data_copy[upper_col]), upper_col] = global_min
         
         return IntervalData(data_copy)
     
@@ -196,10 +236,14 @@ class ZScoreNormalizer:
         self.mid_std_ = {}
         self.fitted_ = False
     
+    def _fitted_features(self):
+        return self.mid_mean_
+
     def fit(self, interval_data):
         """
         Fit the normalizer to IntervalData.
         """
+        _check_finite(interval_data)
         for feature in interval_data.features:
             lower_col, upper_col = interval_data.get_feature_columns(feature)
             
@@ -234,6 +278,7 @@ class ZScoreNormalizer:
         """
         if not self.fitted_:
             raise RuntimeError("Normalizer must be fitted before transform")
+        _check_features(self._fitted_features(), interval_data)
         
         if inplace:
             result_data = interval_data
@@ -286,6 +331,7 @@ class ZScoreNormalizer:
         """
         if not self.fitted_:
             raise RuntimeError("Normalizer must be fitted before inverse_transform")
+        _check_features(self._fitted_features(), normalized_data)
         
         data_copy = normalized_data.data.copy()
         
@@ -350,10 +396,14 @@ class MidpointWidthNormalizer:
         self.width_max_ = {}
         self.fitted_ = False
     
+    def _fitted_features(self):
+        return self.mid_min_
+
     def fit(self, interval_data):
         """
         Fit the normalizer to IntervalData.
         """
+        _check_finite(interval_data)
         for feature in interval_data.features:
             lower_col, upper_col = interval_data.get_feature_columns(feature)
             
@@ -390,6 +440,7 @@ class MidpointWidthNormalizer:
         """
         if not self.fitted_:
             raise RuntimeError("Normalizer must be fitted before transform")
+        _check_features(self._fitted_features(), interval_data)
         
         if inplace:
             result_data = interval_data
@@ -451,6 +502,7 @@ class MidpointWidthNormalizer:
         """
         if not self.fitted_:
             raise RuntimeError("Normalizer must be fitted before inverse_transform")
+        _check_features(self._fitted_features(), normalized_data)
         
         data_copy = normalized_data.data.copy()
         
@@ -523,16 +575,22 @@ class RobustQuantileNormalizer:
     """
     
     def __init__(self, q_low=0.05, q_high=0.95):
+        if not 0.0 <= q_low < q_high <= 1.0:
+            raise ValueError(f"Need 0 <= q_low < q_high <= 1, got q_low={q_low}, q_high={q_high}")
         self.q_low = q_low
         self.q_high = q_high
         self.min_q_ = {}
         self.max_q_ = {}
         self.fitted_ = False
     
+    def _fitted_features(self):
+        return self.min_q_
+
     def fit(self, interval_data):
         """
         Fit the normalizer to IntervalData.
         """
+        _check_finite(interval_data)
         for feature in interval_data.features:
             lower_col, upper_col = interval_data.get_feature_columns(feature)
             
@@ -561,6 +619,7 @@ class RobustQuantileNormalizer:
         """
         if not self.fitted_:
             raise RuntimeError("Normalizer must be fitted before transform")
+        _check_features(self._fitted_features(), interval_data)
         
         if inplace:
             result_data = interval_data
@@ -614,6 +673,7 @@ class RobustQuantileNormalizer:
         """
         if not self.fitted_:
             raise RuntimeError("Normalizer must be fitted before inverse_transform")
+        _check_features(self._fitted_features(), normalized_data)
         
         data_copy = normalized_data.data.copy()
         
@@ -638,9 +698,9 @@ class RobustQuantileNormalizer:
                         data_copy.loc[valid_upper_mask, upper_col] * range_q + min_q
                     )
                 else:
-                    # Restore constant values
-                    data_copy[lower_col] = min_q
-                    data_copy[upper_col] = min_q
+                    # Restore constant values (missing bounds stay missing)
+                    data_copy.loc[pd.notna(data_copy[lower_col]), lower_col] = min_q
+                    data_copy.loc[pd.notna(data_copy[upper_col]), upper_col] = min_q
         
         return IntervalData(data_copy)
     

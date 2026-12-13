@@ -1,4 +1,5 @@
 from __future__ import annotations
+import numpy as np
 import pandas as pd
 import warnings
 from typing import Dict, Optional, Union
@@ -20,12 +21,22 @@ class MissingValueAction(Enum):
     FILL_CUSTOM = "fill_custom" # Fill with custom value
 
 
+def _missing(values: pd.Series) -> pd.Series:
+    """NaN or ±inf: an infinite bound cannot be used by any distance, so it is treated as missing."""
+    missing = values.isna()
+    if pd.api.types.is_numeric_dtype(values):
+        missing |= np.isinf(values.to_numpy(dtype=float, na_value=np.nan))
+    return missing
+
+
 class MissingValueImputor:
     """
     Handler for detecting and processing missing values in interval data
     
     Missing values in interval data can occur in lower bounds, upper bounds, or both.
     This handler provides various strategies for detecting and handling such missing values.
+    Infinite bounds (±inf) are treated as missing: they are reported by check_missing_values and
+    replaced or dropped like NaN by every action except 'ignore'.
     """
     
     def __init__(self):
@@ -87,9 +98,9 @@ class MissingValueImputor:
         lower_values = interval_data.data[lower_col]
         upper_values = interval_data.data[upper_col]
         
-        # Find missing values
-        lower_missing = pd.isna(lower_values)
-        upper_missing = pd.isna(upper_values)
+        # Find missing values (NaN or ±inf)
+        lower_missing = _missing(lower_values)
+        upper_missing = _missing(upper_values)
         any_missing = lower_missing | upper_missing
         
         # Row labels (DataFrame index) of rows with a missing bound
@@ -160,6 +171,23 @@ class MissingValueImputor:
         if action == MissingValueAction.IGNORE:
             logger.info(f"Ignoring {check_results['total_missing']} missing values.")
             return result_data
+
+        # Infinite bounds are handled exactly like NaN from here on
+        data_copy = result_data.data.copy()
+        n_inf = 0
+        for lower_col, upper_col in result_data.interval_pairs:
+            for col in (lower_col, upper_col):
+                if pd.api.types.is_numeric_dtype(data_copy[col]):
+                    inf = np.isinf(data_copy[col].to_numpy(dtype=float, na_value=np.nan))
+                    if inf.any():
+                        n_inf += int(inf.sum())
+                        data_copy.loc[inf, col] = np.nan
+        if n_inf:
+            logger.info(f"Treating {n_inf} infinite bound(s) as missing.")
+            if inplace:
+                result_data.data = data_copy
+            else:
+                result_data = IntervalData(data_copy)
         
         # Apply the specified action
         if action == MissingValueAction.DROP_ROWS:
@@ -179,27 +207,39 @@ class MissingValueImputor:
                 raise ValueError("fill_value must be provided for FILL_CUSTOM action")
             result_data = self._fill_with_custom_value(result_data, fill_value)
         
+        if inplace and result_data is not interval_data:
+            interval_data.data = result_data.data
+            return interval_data
         return result_data
     
     def _drop_rows_with_missing(self, interval_data, check_results: Dict):
-        """Remove rows containing missing values"""
+        """Remove rows containing missing values. The remaining rows keep their original index labels."""
         data_copy = interval_data.data.copy()
         rows_to_remove = check_results['missing_rows']
         
         if rows_to_remove:
-            data_copy = data_copy.drop(index=rows_to_remove).reset_index(drop=True)
+            data_copy = data_copy.drop(index=rows_to_remove)
             logger.info(f"Removed {len(rows_to_remove)} rows with missing values.")
         
         return IntervalData(data_copy)
     
     @staticmethod
-    def _statistic(values: pd.Series, statistic: str) -> float:
+    def _statistic(values: pd.Series, statistic: str, what: str = "values") -> float:
         if statistic == 'mean':
             return values.mean()
         if statistic == 'median':
             return values.median()
-        mode_result = values.mode()
-        return mode_result.iloc[0] if len(mode_result) > 0 else values.mean()
+        # Mode: only meaningful when some value repeats. For continuous data every value is unique and
+        # pandas returns all of them sorted, so taking the first would silently fill with the minimum.
+        counts = values.value_counts()
+        if len(counts) == 0:
+            return np.nan
+        if counts.iloc[0] <= 1:
+            warnings.warn(f"fill_mode: no {what} value occurs more than once (continuous data), "
+                          "so the mode is undefined; using the median instead.")
+            return values.median()
+        tied = counts.index[counts == counts.iloc[0]]
+        return float(np.min(tied))    # several equally frequent values: the smallest, as pandas' mode()
 
     def _fill_with_statistic(self, interval_data, statistic: str):
         """
@@ -224,8 +264,8 @@ class MissingValueImputor:
                 warnings.warn(f"No complete intervals for '{lower_col}'/'{upper_col}'; missing values left as NaN.")
                 continue
 
-            mid = self._statistic((lower[complete] + upper[complete]) / 2, statistic)
-            width = self._statistic(upper[complete] - lower[complete], statistic)
+            mid = self._statistic((lower[complete] + upper[complete]) / 2, statistic, f"'{lower_col}'/'{upper_col}' midpoint")
+            width = self._statistic(upper[complete] - lower[complete], statistic, f"'{lower_col}'/'{upper_col}' width")
 
             both = lower_missing & upper_missing
             only_lower = lower_missing & ~upper_missing
@@ -264,6 +304,11 @@ class MissingValueImputor:
                     filled_count += missing_count - data_copy[col].isna().sum()
 
         self._warn_if_inverted(data_copy, interval_data.interval_pairs, method)
+        remaining = sum(int(data_copy[col].isna().sum()) for pair in interval_data.interval_pairs for col in pair)
+        if remaining:
+            where = "first" if method == 'forward' else "last"
+            warnings.warn(f"{method} fill left {remaining} missing value(s): there is no earlier/later value "
+                          f"to copy into the {where} rows. Use another action for them.")
         logger.info(f"Filled {filled_count} missing values using {method} fill.")
 
         return IntervalData(data_copy)
@@ -337,8 +382,7 @@ class MissingValueImputor:
             bool: True if any missing values found in interval columns
         """
         for lower_col, upper_col in interval_data.interval_pairs:
-            if (interval_data.data[lower_col].isna().any() or 
-                interval_data.data[upper_col].isna().any()):
+            if _missing(interval_data.data[lower_col]).any() or _missing(interval_data.data[upper_col]).any():
                 return True
         return False
     
