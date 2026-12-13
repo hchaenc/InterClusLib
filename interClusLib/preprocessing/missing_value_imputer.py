@@ -1,6 +1,6 @@
 from __future__ import annotations
 import pandas as pd
-import numpy as np
+import warnings
 from typing import Dict, Optional, Union
 from enum import Enum
 from interClusLib.IntervalData import IntervalData
@@ -9,9 +9,9 @@ class MissingValueAction(Enum):
     """Actions to take when missing values are found"""
     IGNORE = "ignore"           # Keep missing values as-is
     DROP_ROWS = "drop_rows"     # Remove rows with missing values
-    FILL_MEAN = "fill_mean"     # Fill with mean of valid values
-    FILL_MEDIAN = "fill_median" # Fill with median of valid values
-    FILL_MODE = "fill_mode"     # Fill with most frequent value
+    FILL_MEAN = "fill_mean"     # Fill from mean midpoint / width of complete intervals
+    FILL_MEDIAN = "fill_median" # Fill from median midpoint / width of complete intervals
+    FILL_MODE = "fill_mode"     # Fill from most frequent midpoint / width of complete intervals
     FILL_FORWARD = "fill_forward" # Forward fill
     FILL_BACKWARD = "fill_backward" # Backward fill
     FILL_CUSTOM = "fill_custom" # Fill with custom value
@@ -75,14 +75,7 @@ class MissingValueImputor:
     def _check_feature_missing_values(self, interval_data, feature: str) -> Dict[str, any]:
         """Check missing values for a specific feature"""
         # Find the column pair for this feature
-        lower_col = None
-        upper_col = None
-        
-        for lower, upper in interval_data.interval_pairs:
-            if feature in lower and feature in upper:
-                lower_col = lower
-                upper_col = upper
-                break
+        lower_col, upper_col = interval_data.get_feature_columns(feature)
         
         if lower_col is None or upper_col is None:
             return {'count': 0, 'rows': [], 'details': []}
@@ -96,32 +89,33 @@ class MissingValueImputor:
         upper_missing = pd.isna(upper_values)
         any_missing = lower_missing | upper_missing
         
-        missing_indices = np.where(any_missing)[0]
+        # Row labels (DataFrame index) of rows with a missing bound
+        missing_rows = lower_values.index[any_missing.to_numpy()]
         
         # Create detailed information
         details = []
-        for idx in missing_indices:
-            lower_is_missing = pd.isna(lower_values.iloc[idx])
-            upper_is_missing = pd.isna(upper_values.iloc[idx])
+        for row in missing_rows:
+            lower_is_missing = bool(lower_missing.loc[row])
+            upper_is_missing = bool(upper_missing.loc[row])
             
             missing_type = 'both' if (lower_is_missing and upper_is_missing) else \
                           'lower' if lower_is_missing else 'upper'
             
             details.append({
-                'row': idx,
+                'row': row,
                 'feature': feature,
                 'lower_column': lower_col,
                 'upper_column': upper_col,
-                'lower_value': lower_values.iloc[idx],
-                'upper_value': upper_values.iloc[idx],
+                'lower_value': lower_values.loc[row],
+                'upper_value': upper_values.loc[row],
                 'lower_missing': lower_is_missing,
                 'upper_missing': upper_is_missing,
                 'missing_type': missing_type
             })
         
         return {
-            'count': len(missing_indices),
-            'rows': missing_indices.tolist(),
+            'count': len(missing_rows),
+            'rows': missing_rows.tolist(),
             'details': details
         }
     
@@ -195,66 +189,96 @@ class MissingValueImputor:
         
         return IntervalData(data_copy)
     
+    @staticmethod
+    def _statistic(values: pd.Series, statistic: str) -> float:
+        if statistic == 'mean':
+            return values.mean()
+        if statistic == 'median':
+            return values.median()
+        mode_result = values.mode()
+        return mode_result.iloc[0] if len(mode_result) > 0 else values.mean()
+
     def _fill_with_statistic(self, interval_data, statistic: str):
-        """Fill missing values with statistical measures (mean, median, mode)"""
+        """
+        Fill missing bounds from statistics of the complete intervals of the same feature.
+
+        Midpoint and width statistics (mean, median or mode) are taken over rows where both bounds are
+        present. A row missing both bounds gets [mid - width/2, mid + width/2]; a row missing one bound
+        gets the other bound -/+ the width. Filling each bound column on its own could produce
+        intervals with lower > upper.
+        """
         data_copy = interval_data.data.copy()
         filled_count = 0
-        
+
         for lower_col, upper_col in interval_data.interval_pairs:
-            for col in [lower_col, upper_col]:
-                if data_copy[col].isna().any():
-                    if statistic == 'mean':
-                        fill_value = data_copy[col].mean()
-                    elif statistic == 'median':
-                        fill_value = data_copy[col].median()
-                    elif statistic == 'mode':
-                        mode_result = data_copy[col].mode()
-                        fill_value = mode_result.iloc[0] if len(mode_result) > 0 else data_copy[col].mean()
-                    
-                    if not pd.isna(fill_value):
-                        missing_count = data_copy[col].isna().sum()
-                        data_copy = data_copy.fillna({col: fill_value})
-                        filled_count += missing_count
-        
+            lower, upper = data_copy[lower_col], data_copy[upper_col]
+            lower_missing, upper_missing = lower.isna(), upper.isna()
+            if not (lower_missing.any() or upper_missing.any()):
+                continue
+
+            complete = ~lower_missing & ~upper_missing
+            if not complete.any():
+                warnings.warn(f"No complete intervals for '{lower_col}'/'{upper_col}'; missing values left as NaN.")
+                continue
+
+            mid = self._statistic((lower[complete] + upper[complete]) / 2, statistic)
+            width = self._statistic(upper[complete] - lower[complete], statistic)
+
+            both = lower_missing & upper_missing
+            only_lower = lower_missing & ~upper_missing
+            only_upper = upper_missing & ~lower_missing
+
+            data_copy.loc[both, lower_col] = mid - width / 2
+            data_copy.loc[both, upper_col] = mid + width / 2
+            data_copy.loc[only_lower, lower_col] = upper[only_lower] - width
+            data_copy.loc[only_upper, upper_col] = lower[only_upper] + width
+            filled_count += int(lower_missing.sum() + upper_missing.sum())
+
         print(f"Filled {filled_count} missing values with {statistic}.")
-        
+
         return IntervalData(data_copy)
-    
+
+    @staticmethod
+    def _warn_if_inverted(data, interval_pairs, method: str) -> None:
+        """Column-wise fills can create lower > upper; warn so the user can run InvertedIntervalHandler."""
+        n_inverted = sum(int((data[lo] > data[up]).sum()) for lo, up in interval_pairs)
+        if n_inverted:
+            warnings.warn(
+                f"{method} fill produced {n_inverted} inverted interval(s) (lower > upper). "
+                "Use InvertedIntervalHandler to fix them, or fill_mean / fill_median instead."
+            )
+
     def _fill_forward_backward(self, interval_data, method: str):
-        """Fill missing values using forward or backward fill"""
+        """Fill missing values using forward or backward fill (each bound column on its own)"""
         data_copy = interval_data.data.copy()
         filled_count = 0
-        
+
         for lower_col, upper_col in interval_data.interval_pairs:
             for col in [lower_col, upper_col]:
                 if data_copy[col].isna().any():
                     missing_count = data_copy[col].isna().sum()
-                    if method == 'forward':
-                        data_copy[col].fillna(method='ffill', inplace=True)
-                    else:  # backward
-                        data_copy[col].fillna(method='bfill', inplace=True)
-                    
-                    filled_after = data_copy[col].isna().sum()
-                    filled_count += missing_count - filled_after
-        
+                    data_copy[col] = data_copy[col].ffill() if method == 'forward' else data_copy[col].bfill()
+                    filled_count += missing_count - data_copy[col].isna().sum()
+
+        self._warn_if_inverted(data_copy, interval_data.interval_pairs, method)
         print(f"Filled {filled_count} missing values using {method} fill.")
-        
+
         return IntervalData(data_copy)
-    
+
     def _fill_with_custom_value(self, interval_data, fill_value: float):
         """Fill missing values with a custom value"""
         data_copy = interval_data.data.copy()
         filled_count = 0
-        
+
         for lower_col, upper_col in interval_data.interval_pairs:
             for col in [lower_col, upper_col]:
                 if data_copy[col].isna().any():
-                    missing_count = data_copy[col].isna().sum()
-                    data_copy[col].fillna(fill_value, inplace=True)
-                    filled_count += missing_count
-        
+                    filled_count += data_copy[col].isna().sum()
+                    data_copy[col] = data_copy[col].fillna(fill_value)
+
+        self._warn_if_inverted(data_copy, interval_data.interval_pairs, "custom value")
         print(f"Filled {filled_count} missing values with custom value {fill_value}.")
-        
+
         return IntervalData(data_copy)
     
     def print_report(self, interval_data, detailed: bool = False) -> None:

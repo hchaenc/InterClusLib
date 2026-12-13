@@ -45,6 +45,18 @@ class TestInvertedIntervalHandler(unittest.TestCase):
         # Input is not modified
         self.assertEqual(self.data.data.loc[1, 'x_lower'], 5.0)
 
+    def test_non_default_index(self):
+        df = self.df.copy()
+        df.index = [10, 11, 12, 13]
+        data = IntervalData(df)
+        self.assertEqual(self.handler.check_intervals(data)['inverted_rows'], [11, 12, 13])
+        swapped = quiet(self.handler.fix_inverted_intervals, data, action='swap').data
+        self.assertEqual((swapped.loc[11, 'x_lower'], swapped.loc[11, 'x_upper']), (2.0, 5.0))
+        nan = quiet(self.handler.fix_inverted_intervals, data, action='set_nan').data
+        self.assertTrue(np.isnan(nan.loc[11, 'x_lower']))
+        removed = quiet(self.handler.fix_inverted_intervals, data, action='remove')
+        self.assertEqual(len(removed), 1)
+
     def test_remove(self):
         out = quiet(self.handler.fix_inverted_intervals, self.data, action='remove')
         self.assertEqual(len(out), 1)

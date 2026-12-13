@@ -4,7 +4,7 @@ Regression tests for known bugs that are scheduled to be fixed (steps 3 and 4 of
 Tests for bugs that are not fixed yet are marked ``xfail(strict=True)``: they fail today, which keeps
 the suite green. When a bug is fixed the test starts passing, strict mode turns that into a failure,
 and the ``xfail`` marker should then be removed so the test guards against the bug coming back.
-Step 3 (algorithms) is fixed; step 4 (preprocessing) is still pending.
+Steps 3 (algorithms) and 4 (preprocessing) are fixed.
 """
 import io
 import contextlib
@@ -130,9 +130,8 @@ def test_identical_point_intervals_have_similarity_one(name):
     assert SIMILARITY_FUNCTIONS[name](p, p) == pytest.approx(1.0)
 
 
-# ---------------------------------------------------------------- step 4: preprocessing
+# ---------------------------------------------------------------- step 4: preprocessing (fixed)
 
-@pytest.mark.xfail(strict=True, reason="4.1 feature columns are matched by substring ('Temp' matches 'MaxTemp_lower')")
 def test_feature_column_matching_is_exact():
     df = pd.DataFrame({
         'MaxTemp_lower': [100.0, 200.0], 'MaxTemp_upper': [101.0, 201.0],
@@ -143,14 +142,12 @@ def test_feature_column_matching_is_exact():
     assert out.data['Temp_lower'].min() == pytest.approx(0.0)
 
 
-@pytest.mark.xfail(strict=True, reason="4.2 rows are located by position but written by label")
 def test_swap_with_non_default_index():
     df = pd.DataFrame({'a_lower': [2.0, 0.0, 5.0], 'a_upper': [1.0, 1.0, 6.0]}, index=[10, 11, 12])
     out = quiet(InvertedIntervalHandler().fix_inverted_intervals, IntervalData(df), action='swap')
     assert out.data.loc[10, 'a_lower'] == 1.0 and out.data.loc[10, 'a_upper'] == 2.0
 
 
-@pytest.mark.xfail(strict=True, reason="4.4 mean imputation fills each bound independently and can invert intervals")
 def test_fill_mean_keeps_intervals_valid():
     df = pd.DataFrame({'a_lower': [0.0, 1.0, 2.0, np.nan], 'a_upper': [10.0, 11.0, 12.0, 0.5]})
     out = quiet(MissingValueImputor().fix_missing_values, IntervalData(df), action='fill_mean')

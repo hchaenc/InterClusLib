@@ -56,17 +56,47 @@ class TestMissingValueImputor(unittest.TestCase):
         self.assertEqual(out.data.loc[0, 'a_lower'], 1.0)
 
     def test_fill_mean_and_median(self):
-        for action, stat in (('fill_mean', 'mean'), ('fill_median', 'median')):
+        # Feature a: complete rows 0 [1, 2] and 3 [4, 6] -> midpoint 3.25, width 1.5 (mean == median)
+        # Feature b: complete rows 0-2, widths 1, midpoints 0.5 / 1.5 / 2.5 -> midpoint 1.5, width 1
+        for action in ('fill_mean', 'fill_median'):
             with self.subTest(action=action):
-                out = quiet(self.imputor.fix_missing_values, self.data, action=action)
-                self.assertEqual(out.data.isna().sum().sum(), 0)
-                for col in self.df.columns:
-                    expected = getattr(self.df[col], stat)()
-                    for row in self.df.index[self.df[col].isna()]:
-                        self.assertAlmostEqual(out.data.loc[row, col], expected)
-                # Observed values are not changed
+                out = quiet(self.imputor.fix_missing_values, self.data, action=action).data
+                self.assertEqual(out.isna().sum().sum(), 0)
+                self.assertAlmostEqual(out.loc[1, 'a_lower'], 5.0 - 1.5)   # only lower missing: upper - width
+                self.assertAlmostEqual(out.loc[2, 'a_upper'], 3.0 + 1.5)   # only upper missing: lower + width
+                self.assertAlmostEqual(out.loc[3, 'b_lower'], 1.5 - 0.5)   # both missing: midpoint -/+ width/2
+                self.assertAlmostEqual(out.loc[3, 'b_upper'], 1.5 + 0.5)
+                # Observed values are not changed and every interval stays valid
                 mask = self.df.notna()
-                pd.testing.assert_frame_equal(out.data[mask], self.df[mask])
+                pd.testing.assert_frame_equal(out[mask], self.df[mask])
+                self.assertTrue((out['a_lower'] <= out['a_upper']).all())
+                self.assertTrue((out['b_lower'] <= out['b_upper']).all())
+
+    def test_fill_mean_never_inverts(self):
+        df = pd.DataFrame({'a_lower': [0.0, 1.0, 2.0, np.nan], 'a_upper': [10.0, 11.0, 12.0, 0.5]})
+        out = quiet(self.imputor.fix_missing_values, IntervalData(df), action='fill_mean').data
+        self.assertLessEqual(out.loc[3, 'a_lower'], out.loc[3, 'a_upper'])
+
+    def test_fill_without_complete_rows_warns(self):
+        df = pd.DataFrame({'a_lower': [np.nan, 1.0], 'a_upper': [2.0, np.nan]})
+        with self.assertWarns(UserWarning):
+            out = quiet(self.imputor.fix_missing_values, IntervalData(df), action='fill_mean')
+        self.assertEqual(out.data.isna().sum().sum(), 2)
+
+    def test_columnwise_fill_warns_on_inverted(self):
+        df = pd.DataFrame({'a_lower': [0.0, 1.0, 2.0, np.nan], 'a_upper': [10.0, 11.0, 12.0, 0.5]})
+        with self.assertWarns(UserWarning):
+            quiet(self.imputor.fix_missing_values, IntervalData(df), action='fill_forward')
+
+    def test_non_default_index(self):
+        df = self.df.copy()
+        df.index = [10, 11, 12, 13]
+        data = IntervalData(df)
+        res = self.imputor.check_missing_values(data)
+        self.assertEqual(res['missing_rows'], [11, 12, 13])
+        out = quiet(self.imputor.fix_missing_values, data, action='drop_rows')
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out.data.iloc[0]['a_lower'], 1.0)
 
     def test_fill_custom(self):
         out = quiet(self.imputor.fix_missing_values, self.data, action='fill_custom', fill_value=-1.0)

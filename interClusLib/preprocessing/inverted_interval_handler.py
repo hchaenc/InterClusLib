@@ -75,14 +75,7 @@ class InvertedIntervalHandler:
                                feature: str) -> Dict[str, any]:
         """Check intervals for a specific feature, skipping rows with missing values"""
         # Find the column pair for this feature
-        lower_col = None
-        upper_col = None
-        
-        for lower, upper in interval_data.interval_pairs:
-            if feature in lower and feature in upper:
-                lower_col = lower
-                upper_col = upper
-                break
+        lower_col, upper_col = interval_data.get_feature_columns(feature)
         
         if lower_col is None or upper_col is None:
             return {'count': 0, 'rows': [], 'details': []}
@@ -105,27 +98,25 @@ class InvertedIntervalHandler:
         # Find inverted intervals (lower > upper + tolerance)
         inverted_mask = valid_lower > (valid_upper + self.tolerance)
         
-        # Get original indices of inverted intervals
-        valid_indices = np.where(valid_mask)[0]
-        inverted_valid_indices = np.where(inverted_mask)[0]
-        inverted_indices = valid_indices[inverted_valid_indices]
+        # Row labels (DataFrame index) of inverted intervals; the fix methods address rows by label
+        inverted_rows = valid_lower.index[inverted_mask.to_numpy()]
         
         # Create detailed information
         details = []
-        for idx in inverted_indices:
+        for row in inverted_rows:
             details.append({
-                'row': idx,
+                'row': row,
                 'feature': feature,
                 'lower_column': lower_col,
                 'upper_column': upper_col,
-                'lower_value': lower_values.iloc[idx],
-                'upper_value': upper_values.iloc[idx],
-                'difference': lower_values.iloc[idx] - upper_values.iloc[idx]
+                'lower_value': lower_values.loc[row],
+                'upper_value': upper_values.loc[row],
+                'difference': lower_values.loc[row] - upper_values.loc[row]
             })
         
         return {
-            'count': len(inverted_indices),
-            'rows': inverted_indices.tolist(),
+            'count': len(inverted_rows),
+            'rows': inverted_rows.tolist(),
             'details': details
         }
     

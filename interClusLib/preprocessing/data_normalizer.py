@@ -1,7 +1,6 @@
 from __future__ import annotations
 import pandas as pd
 import numpy as np
-from typing import Optional, Tuple
 from interClusLib.IntervalData import IntervalData
 
 
@@ -36,7 +35,7 @@ class MinMaxNormalizer:
             Fitted normalizer
         """
         for feature in interval_data.features:
-            lower_col, upper_col = self._get_feature_columns(interval_data, feature)
+            lower_col, upper_col = interval_data.get_feature_columns(feature)
             
             if lower_col and upper_col:
                 lower_values = interval_data.data[lower_col]
@@ -85,7 +84,7 @@ class MinMaxNormalizer:
         min_new, max_new = self.feature_range
         
         for feature in interval_data.features:
-            lower_col, upper_col = self._get_feature_columns(interval_data, feature)
+            lower_col, upper_col = interval_data.get_feature_columns(feature)
             
             if lower_col and upper_col and feature in self.global_min_:
                 global_min = self.global_min_[feature]
@@ -134,7 +133,7 @@ class MinMaxNormalizer:
         min_new, max_new = self.feature_range
         
         for feature in normalized_data.features:
-            lower_col, upper_col = self._get_feature_columns(normalized_data, feature)
+            lower_col, upper_col = normalized_data.get_feature_columns(feature)
             
             if lower_col and upper_col and feature in self.global_min_:
                 global_min = self.global_min_[feature]
@@ -180,18 +179,16 @@ class MinMaxNormalizer:
         else:
             print("⚠ Normalizer not fitted yet")
     
-    def _get_feature_columns(self, interval_data, feature: str) -> Tuple[Optional[str], Optional[str]]:
-        """Get lower and upper column names for a feature"""
-        for lower, upper in interval_data.interval_pairs:
-            if feature in lower and feature in upper:
-                return lower, upper
-        return None, None
 
 
 class ZScoreNormalizer:
     """
     Z-score normalization (standardization) for IntervalData.
-    Standardizes midpoints and maintains relative widths.
+
+    Both bounds are mapped with the same affine transform (x - mean) / std, where mean and std are
+    those of the interval midpoints. Midpoints therefore get mean 0 and standard deviation 1, and
+    widths are divided by the same std, so the shape of every interval is preserved. Overlap-based
+    similarities (Jaccard, Dice, bidirectional, Hedjazi) are unchanged by this transform.
     """
     
     def __init__(self):
@@ -204,7 +201,7 @@ class ZScoreNormalizer:
         Fit the normalizer to IntervalData.
         """
         for feature in interval_data.features:
-            lower_col, upper_col = self._get_feature_columns(interval_data, feature)
+            lower_col, upper_col = interval_data.get_feature_columns(feature)
             
             if lower_col and upper_col:
                 lower_values = interval_data.data[lower_col]
@@ -246,7 +243,7 @@ class ZScoreNormalizer:
         data_copy = result_data.data.copy()
         
         for feature in interval_data.features:
-            lower_col, upper_col = self._get_feature_columns(interval_data, feature)
+            lower_col, upper_col = interval_data.get_feature_columns(feature)
             
             if lower_col and upper_col and feature in self.mid_mean_:
                 lower_values = data_copy[lower_col]
@@ -264,8 +261,8 @@ class ZScoreNormalizer:
                     
                     # Standardize midpoints
                     norm_midpoints = (midpoints - self.mid_mean_[feature]) / self.mid_std_[feature]
-                    # Scale widths proportionally
-                    norm_widths = widths / (self.mid_std_[feature] * 2)
+                    # Scale widths by the same factor, i.e. (bound - mean) / std for both bounds
+                    norm_widths = widths / self.mid_std_[feature]
                     
                     # Reconstruct intervals
                     data_copy.loc[valid_mask, lower_col] = norm_midpoints - norm_widths / 2
@@ -293,7 +290,7 @@ class ZScoreNormalizer:
         data_copy = normalized_data.data.copy()
         
         for feature in normalized_data.features:
-            lower_col, upper_col = self._get_feature_columns(normalized_data, feature)
+            lower_col, upper_col = normalized_data.get_feature_columns(feature)
             
             if lower_col and upper_col and feature in self.mid_mean_:
                 lower_values = data_copy[lower_col]
@@ -310,7 +307,7 @@ class ZScoreNormalizer:
                     
                     # Inverse transform
                     midpoints = norm_midpoints * self.mid_std_[feature] + self.mid_mean_[feature]
-                    widths = norm_widths * (self.mid_std_[feature] * 2)
+                    widths = norm_widths * self.mid_std_[feature]
                     
                     # Reconstruct intervals
                     data_copy.loc[valid_mask, lower_col] = midpoints - widths / 2
@@ -334,17 +331,16 @@ class ZScoreNormalizer:
         else:
             print("⚠ Normalizer not fitted yet")
     
-    def _get_feature_columns(self, interval_data, feature: str) -> Tuple[Optional[str], Optional[str]]:
-        """Get lower and upper column names for a feature"""
-        for lower, upper in interval_data.interval_pairs:
-            if feature in lower and feature in upper:
-                return lower, upper
-        return None, None
 
 
 class MidpointWidthNormalizer:
     """
     Normalize the midpoint and width of intervals separately for IntervalData.
+
+    Midpoints and widths are each min-max scaled to [0, 1], so the narrowest interval becomes a
+    point. This is not an affine transform of the bounds: it changes how much intervals overlap,
+    and therefore changes overlap-based similarities (Jaccard, Dice, bidirectional, Hedjazi).
+    Prefer MinMaxNormalizer or ZScoreNormalizer when clustering with a similarity measure.
     """
     
     def __init__(self):
@@ -359,7 +355,7 @@ class MidpointWidthNormalizer:
         Fit the normalizer to IntervalData.
         """
         for feature in interval_data.features:
-            lower_col, upper_col = self._get_feature_columns(interval_data, feature)
+            lower_col, upper_col = interval_data.get_feature_columns(feature)
             
             if lower_col and upper_col:
                 lower_values = interval_data.data[lower_col]
@@ -403,7 +399,7 @@ class MidpointWidthNormalizer:
         data_copy = result_data.data.copy()
         
         for feature in interval_data.features:
-            lower_col, upper_col = self._get_feature_columns(interval_data, feature)
+            lower_col, upper_col = interval_data.get_feature_columns(feature)
             
             if lower_col and upper_col and feature in self.mid_min_:
                 lower_values = data_copy[lower_col]
@@ -459,7 +455,7 @@ class MidpointWidthNormalizer:
         data_copy = normalized_data.data.copy()
         
         for feature in normalized_data.features:
-            lower_col, upper_col = self._get_feature_columns(normalized_data, feature)
+            lower_col, upper_col = normalized_data.get_feature_columns(feature)
             
             if lower_col and upper_col and feature in self.mid_min_:
                 lower_values = data_copy[lower_col]
@@ -512,12 +508,6 @@ class MidpointWidthNormalizer:
         else:
             print("⚠ Normalizer not fitted yet")
     
-    def _get_feature_columns(self, interval_data, feature: str) -> Tuple[Optional[str], Optional[str]]:
-        """Get lower and upper column names for a feature"""
-        for lower, upper in interval_data.interval_pairs:
-            if feature in lower and feature in upper:
-                return lower, upper
-        return None, None
 
 
 class RobustQuantileNormalizer:
@@ -544,7 +534,7 @@ class RobustQuantileNormalizer:
         Fit the normalizer to IntervalData.
         """
         for feature in interval_data.features:
-            lower_col, upper_col = self._get_feature_columns(interval_data, feature)
+            lower_col, upper_col = interval_data.get_feature_columns(feature)
             
             if lower_col and upper_col:
                 lower_values = interval_data.data[lower_col]
@@ -580,7 +570,7 @@ class RobustQuantileNormalizer:
         data_copy = result_data.data.copy()
         
         for feature in interval_data.features:
-            lower_col, upper_col = self._get_feature_columns(interval_data, feature)
+            lower_col, upper_col = interval_data.get_feature_columns(feature)
             
             if lower_col and upper_col and feature in self.min_q_:
                 min_q = self.min_q_[feature]
@@ -628,7 +618,7 @@ class RobustQuantileNormalizer:
         data_copy = normalized_data.data.copy()
         
         for feature in normalized_data.features:
-            lower_col, upper_col = self._get_feature_columns(normalized_data, feature)
+            lower_col, upper_col = normalized_data.get_feature_columns(feature)
             
             if lower_col and upper_col and feature in self.min_q_:
                 min_q = self.min_q_[feature]
@@ -671,10 +661,3 @@ class RobustQuantileNormalizer:
                 print(f"  {feature}: [{min_q:.4f}, {max_q:.4f}] (range: {range_q:.4f})")
         else:
             print("⚠ Normalizer not fitted yet")
-    
-    def _get_feature_columns(self, interval_data, feature: str) -> Tuple[Optional[str], Optional[str]]:
-        """Get lower and upper column names for a feature"""
-        for lower, upper in interval_data.interval_pairs:
-            if feature in lower and feature in upper:
-                return lower, upper
-        return None, None

@@ -44,7 +44,7 @@ class IntervalColumnDetector:
         col_groups = {}
 
         for col in columns:
-            match = pattern.match(col)
+            match = pattern.fullmatch(col)
             if match:
                 base_name = match.group(1)
                 col_type = match.group(2).lower()
@@ -63,13 +63,19 @@ class IntervalColumnDetector:
         return interval_pairs
     
     @staticmethod
+    def base_name(column: str) -> Optional[str]:
+        """Feature name of a '<name>_lower' / '<name>_upper' column, or None for other columns"""
+        match = re.compile(r"(.*)_(lower|upper)", re.IGNORECASE).fullmatch(column)
+        return match.group(1) if match else None
+
+    @staticmethod
     def extract_feature_names(columns: List[str]) -> List[str]:
         """Extract base feature names from interval columns"""
         feature_names = []
         pattern = re.compile(r"(.*)_(lower|upper)", re.IGNORECASE)
         
         for col in columns:
-            match = pattern.match(col)
+            match = pattern.fullmatch(col)
             if match:
                 feature_name = match.group(1)
                 if feature_name not in feature_names:
@@ -254,6 +260,17 @@ class IntervalData:
             self._interval_pairs = self._detector.detect_interval_pairs(self.columns)
         return self._interval_pairs
     
+    def get_feature_columns(self, feature: str) -> Tuple[Optional[str], Optional[str]]:
+        """
+        Get the (lower, upper) column names of a feature, matched exactly on the base name.
+
+        Returns (None, None) if the feature has no complete lower/upper pair.
+        """
+        for lower, upper in self.interval_pairs:
+            if IntervalColumnDetector.base_name(lower) == feature:
+                return lower, upper
+        return None, None
+
     @property
     def shape(self) -> Tuple[int, int]:
         """Get data shape"""
@@ -347,7 +364,7 @@ class IntervalData:
         
         print("\n=== Interval Features ===")
         for i, feature in enumerate(self.features, 1):
-            lower, upper = self.interval_pairs[i-1]
+            lower, upper = self.get_feature_columns(feature)
             print(f"{i:2d}. {feature:<20} -> {lower} / {upper}")
         
         print(f"\n=== Column Names ({len(self.columns)}) ===")

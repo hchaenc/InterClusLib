@@ -105,6 +105,30 @@ class TestNormalizers(unittest.TestCase):
         np.testing.assert_allclose(mid.std(axis=0, ddof=1), 1.0)
         self.assert_valid_intervals(out)
 
+    def test_z_score_is_affine(self):
+        """Both bounds get (x - mean) / std, so widths scale by the same 1/std as midpoints."""
+        out = quiet(ZScoreNormalizer().fit_transform, self.data)
+        x, orig = out.get_intervals(), self.data.get_intervals()
+        std = orig.mean(axis=2).std(axis=0, ddof=1)
+        np.testing.assert_allclose(x[..., 1] - x[..., 0], (orig[..., 1] - orig[..., 0]) / std)
+
+    def test_affine_normalizers_keep_similarities(self):
+        """Overlap-based similarities are invariant under MinMax and ZScore (affine per feature)."""
+        from interClusLib.metric import SIMILARITY_FUNCTIONS
+        orig = self.data.get_intervals()
+        for cls in (MinMaxNormalizer, ZScoreNormalizer):
+            x = quiet(cls().fit_transform, self.data).get_intervals()
+            for name, sim in SIMILARITY_FUNCTIONS.items():
+                with self.subTest(normalizer=cls.__name__, similarity=name):
+                    np.testing.assert_allclose(sim(x, x), sim(orig, orig), atol=1e-12)
+
+    def test_feature_columns_matched_exactly(self):
+        df = pd.DataFrame({'MaxTemp_lower': [100.0, 200.0], 'MaxTemp_upper': [101.0, 201.0],
+                           'Temp_lower': [0.0, 10.0], 'Temp_upper': [1.0, 11.0]})
+        out = quiet(MinMaxNormalizer().fit_transform, IntervalData(df)).data
+        np.testing.assert_allclose(out['Temp_lower'], [0.0, 10.0 / 11.0])
+        np.testing.assert_allclose(out['MaxTemp_upper'], [1.0 / 101.0, 1.0])
+
     def test_z_score_inverse_roundtrip(self):
         n = ZScoreNormalizer()
         out = quiet(n.fit_transform, self.data)
