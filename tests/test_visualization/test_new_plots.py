@@ -90,3 +90,58 @@ def test_som_prototype_bars_match_prototypes():
         IntervalSOMPlot.u_matrix(IntervalSOM())
     fig, ax = IntervalSOMPlot.visualize(som, kind="prototypes", legend=False, background=None)
     assert not ax.texts
+
+
+# ------------------------------------------------------------------ silhouette, interval PCA, embeddings
+from interClusLib.visualization import SilhouettePlot, IntervalPCAPlot, DistanceEmbeddingPlot
+from interClusLib.evaluation import silhouette_samples
+from interClusLib.decomposition import IntervalPCA
+
+
+def test_silhouette_plot_bars_and_mean():
+    km = IntervalKMeans(n_clusters=3, distance_func="hausdorff", random_state=0).fit(X)
+    fig, ax, values = SilhouettePlot.visualize(model=km)
+    np.testing.assert_allclose(values, silhouette_samples(X, km.labels_, "hausdorff"))
+    assert len(ax.collections) == 3                               # one filled band per cluster
+    mean_line = [l for l in ax.get_lines() if l.get_linestyle() == "--"][0]
+    assert mean_line.get_xdata()[0] == pytest.approx(values.mean())
+    assert "hausdorff" in ax.get_title()
+    # an explicit metric overrides the model's
+    fig, ax, v2 = SilhouettePlot.visualize(model=km, metric="euclidean")
+    np.testing.assert_allclose(v2, silhouette_samples(X, km.labels_, "euclidean"))
+    fig, ax, v3 = SilhouettePlot.visualize(X, km.labels_, max_samples=40, random_state=0)
+    assert len(v3) == 40
+    with pytest.raises(ValueError):
+        SilhouettePlot.visualize(X)
+
+
+def test_interval_pca_plot_draws_projected_rectangles():
+    km = IntervalKMeans(n_clusters=3, random_state=0).fit(X)
+    fig, axes, pca = IntervalPCAPlot.visualize(X, km.labels_, centroids=km.centroids_, method="vertices",
+                                               feature_names=list("abcd"))
+    assert len(axes) == 2
+    rects = axes[0].collections[0].get_paths()
+    T = pca.transform(X)[:, :2]
+    ext = rects[0].get_extents()
+    assert (ext.x0, ext.x1, ext.y0, ext.y1) == pytest.approx((T[0, 0, 0], T[0, 0, 1], T[0, 1, 0], T[0, 1, 1]))
+    assert [t.get_text() for t in axes[1].texts if t.get_text()] == list("abcd")
+    assert axes[0].get_xlabel().startswith("PC1")
+    fig, axes, _ = IntervalPCAPlot.visualize(X, pca=IntervalPCA(3).fit(X), components=(1, 2),
+                                             correlation_circle=False, max_samples_per_cluster=5,
+                                             labels=np.repeat([0, 1, 2], 30), random_state=0)
+    assert len(axes) == 1 and len(axes[0].collections[0].get_paths()) == 15
+    with pytest.raises(ValueError):
+        IntervalPCAPlot.visualize(X, pca=IntervalPCA(2).fit(X), components=(0, 2))
+
+
+@pytest.mark.parametrize("method", ["classical", "smacof", "tsne"])
+def test_distance_embedding_plot(method):
+    km = IntervalKMeans(n_clusters=3, distance_func="hausdorff", random_state=0).fit(X)
+    fig, ax, coords, info = DistanceEmbeddingPlot.visualize(model=km, method=method, random_state=0)
+    assert coords.shape == (len(X), 2) and info["method"] == method
+    pts = np.concatenate([c.get_offsets() for c in ax.collections])
+    np.testing.assert_allclose(np.sort(pts, axis=0), np.sort(coords, axis=0))
+    assert "trustworthiness" in ax.get_title()
+    assert ("stress-1" in ax.get_title()) == (method != "tsne")
+    fig, ax, c2, info = DistanceEmbeddingPlot.visualize(coords=coords, labels=km.labels_)
+    np.testing.assert_array_equal(c2, coords)

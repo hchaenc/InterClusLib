@@ -2,59 +2,44 @@ import numpy as np
 from interClusLib.metric import distance_matrix
 from interClusLib.evaluation._utils import resolve_metric
 
-def silhouette_score(data, labels, metric, centers=None, is_similarity=False) -> float:
+def silhouette_samples(data, labels, metric, is_similarity=False, distances=None) -> np.ndarray:
     """
-    Computes the silhouette score for a given clustering solution with vectorized distance calculations.
+    Silhouette value of every sample (Rousseeuw, 1987).
+
+    a(i) is the mean distance of sample i to the other members of its cluster, b(i) the smallest mean
+    distance to the members of another cluster, and s(i) = (b - a) / max(a, b). A sample alone in its
+    cluster gets s(i) = 0, as in scikit-learn.
 
     Parameters
     ----------
-    data : np.ndarray
-        Shape (N, ...) data array. E.g. for interval data, (N, d, 2).
-        If it's standard numeric data, shape (N, d).
-    labels : np.ndarray
-        Shape (N,). The cluster label for each sample.
+    data : np.ndarray of shape (N, n_dims, 2), or None if distances is given
+    labels : np.ndarray of shape (N,)
     metric : str or callable
-        Distance/similarity function name, or a function (a, b) -> float.
+        Distance or similarity name, or a function (a, b) -> float. Similarities are used as 1 - similarity.
     is_similarity : bool, default=False
-        Only for a custom callable metric: True if it returns a similarity (used as 1 - similarity).
-    centers : np.ndarray, optional
-        Cluster centers (not used in silhouette but kept for compatibility).
+        Only for a custom callable metric.
+    distances : np.ndarray of shape (N, N), optional
+        A precomputed distance matrix; data and metric are then ignored.
 
     Returns
     -------
-    float
-        The silhouette score in [-1, 1]. Usually > 0 indicates a reasonable 
-        structure, closer to 1 is better.
-
-    Example
-    -------
-        # Suppose you used an Interval K-Means or hierarchical clustering 
-        # giving you 'labels' for data. Then:
-        score = silhouette_score(data, labels, metric='euclidean')
-        print("Silhouette:", score)
+    np.ndarray of shape (N,), values in [-1, 1]. All zeros if there are fewer than 2 clusters.
     """
-    if len(data) != len(labels):
-        raise ValueError("data and labels must have the same length.")
+    labels = np.asarray(labels)
+    if distances is None:
+        if len(data) != len(labels):
+            raise ValueError("data and labels must have the same length.")
+        distance_func, is_sim = resolve_metric(metric, is_similarity)
+        dist = distance_matrix(distance_func, data, None, is_sim)
+    else:
+        dist = np.array(distances, dtype=float)
+        if dist.shape != (len(labels), len(labels)):
+            raise ValueError(f"distances must have shape ({len(labels)}, {len(labels)}), got {dist.shape}")
 
-    n_samples = len(data)
-    
-    # Handle trivial cases
+    n_samples = len(labels)
     unique_labels = np.unique(labels)
-    n_clusters = len(unique_labels)
-    
-    if n_clusters <= 1:
-        return 0.0  # Only one cluster
-    
-    if n_samples <= 1:
-        return 0.0  # Only one sample
-
-    # Get distance function
-    distance_func, is_sim = resolve_metric(metric, is_similarity)
-
-    # a(i) is the mean distance to the *other* members of i's cluster, b(i) the smallest mean distance
-    # to another cluster, s(i) = (b - a) / max(a, b), and s(i) = 0 for a sample alone in its cluster
-    # (Rousseeuw, 1987; same convention as scikit-learn).
-    dist = distance_matrix(distance_func, data, None, is_sim)
+    if len(unique_labels) <= 1 or n_samples <= 1:
+        return np.zeros(n_samples)
 
     # Ensure diagonal is zero and matrix is symmetric
     np.fill_diagonal(dist, 0.0)
@@ -76,7 +61,35 @@ def silhouette_score(data, labels, metric, centers=None, is_similarity=False) ->
     b = mean_to_cluster.min(axis=1)
 
     max_ab = np.maximum(a, b)
-    silhouette_vals = np.divide(b - a, max_ab, out=np.zeros(n_samples), where=max_ab > 1e-15)
-    silhouette_vals[own_size == 1] = 0.0
+    values = np.divide(b - a, max_ab, out=np.zeros(n_samples), where=max_ab > 1e-15)
+    values[own_size == 1] = 0.0
+    return values
 
-    return float(np.mean(silhouette_vals))
+
+def silhouette_score(data, labels, metric, centers=None, is_similarity=False) -> float:
+    """
+    Mean silhouette value over all samples (see silhouette_samples).
+
+    Parameters
+    ----------
+    data : np.ndarray
+        Shape (N, d, 2) interval data.
+    labels : np.ndarray
+        Shape (N,). The cluster label for each sample.
+    metric : str or callable
+        Distance/similarity function name, or a function (a, b) -> float.
+    is_similarity : bool, default=False
+        Only for a custom callable metric: True if it returns a similarity (used as 1 - similarity).
+    centers : np.ndarray, optional
+        Not used; accepted so that all evaluation indices share one signature.
+
+    Returns
+    -------
+    float
+        In [-1, 1]; 0 if there is only one cluster. Larger is better.
+    """
+    if len(data) != len(labels):
+        raise ValueError("data and labels must have the same length.")
+    if len(np.unique(labels)) <= 1 or len(data) <= 1:
+        return 0.0
+    return float(np.mean(silhouette_samples(data, labels, metric, is_similarity)))

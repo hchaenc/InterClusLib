@@ -9,7 +9,8 @@ InterClusLib is a Python library for clustering and visualizing interval-valued 
 - Interval distances (Hausdorff, Euclidean, Manhattan, Chebyshev, cosine) and similarities (Jaccard, Dice, bidirectional, Hedjazi)
 - Evaluation indices: distortion, silhouette, Calinski-Harabasz, Davies-Bouldin, Dunn
 - Choosing the number of clusters: Elbow method, L method, Gap statistic
-- Visualization: 2D/3D interval plots, midpoint-width plots, parallel coordinates, radar charts, fuzzy membership plots, dendrograms, heat maps
+- Dimension reduction: interval PCA (centers and vertices methods, checked against R's RSDA), classical MDS, metric MDS and t-SNE of interval distances
+- Visualization: 2D/3D interval plots, midpoint-width plots, parallel coordinates, radar charts, fuzzy membership plots, silhouette plots, interval PCA rectangles, MDS / t-SNE maps, SOM U-matrix and prototypes, dendrograms, heat maps
 
 ## Installation
 
@@ -365,6 +366,8 @@ Similarities are computed per dimension and averaged over dimensions. Two identi
 from interClusLib.evaluation import silhouette_score, davies_bouldin_index, EVALUATION
 
 sil = silhouette_score(X, kmeans.labels_, metric="euclidean")
+from interClusLib.evaluation import silhouette_samples
+s_i = silhouette_samples(X, kmeans.labels_, metric="euclidean")   # one value per sample
 db = davies_bouldin_index(X, kmeans.labels_, kmeans.centroids_, metric="euclidean")
 
 # The same functions by name
@@ -372,6 +375,46 @@ ch = EVALUATION["calinski_harabasz"](data=X, labels=kmeans.labels_, centers=kmea
 ```
 
 `metric` accepts the same names as `distance_func`, or a callable together with `is_similarity`. Similarities are converted to distances as `1 − similarity`.
+
+`silhouette_samples` gives the same values as scikit-learn's `silhouette_samples(D, labels, metric="precomputed")` on the library's distance matrix D, for every built-in distance and similarity (a sample alone in its cluster gets 0).
+
+### Dimension reduction (`decomposition` module)
+
+```python
+from interClusLib.decomposition import IntervalPCA, distance_embedding
+
+# Interval PCA: every sample becomes a rectangle on the principal plane
+pca = IntervalPCA(n_components=2, method="vertices").fit(X)
+rect = pca.transform(X)             # (n_samples, 2, 2): [lower, upper] on each component
+pts = pca.transform_centers(X)      # projected midpoints
+pca.explained_variance_ratio_, pca.correlations_
+
+# 2-D map from any interval distance or similarity
+coords, info = distance_embedding(X, metric="hausdorff", method="smacof")
+info["stress1"], info["trustworthiness"]
+```
+
+**Interval PCA** (Cazes, Chouakria, Diday & Schektman, 1997). The principal axes are computed in one of two ways:
+
+- `method="centers"`: from the midpoints.
+- `method="vertices"`: from all 2^p vertices of the hyperrectangles. The vertices are never enumerated. Their covariance is the midpoint covariance plus the diagonal of the mean squared half-widths, so large p is no problem.
+
+Each rectangle is then projected with interval arithmetic; the result is exactly the range of the projections of its vertices. These projected rectangles overstate a sample's spread along each axis, which is a known limitation of both methods.
+
+`scale=True` (default) analyzes the correlation matrix. `vertex_weighting` decides how much each sample counts when some of its intervals are degenerate (lower = upper):
+
+- `"vertex"` (default): every distinct vertex has the same weight, so such a sample counts less, as in R's RSDA.
+- `"object"`: every sample has the same weight.
+
+**Checked against RSDA 3.2.5** (`sym.pca` with `"centers"` and `"tops"`) on its `oils` and `facedata` data and on two aggregated data sets, one of them with 16 degenerate bounds. The projected rectangles agree to within 5e-14. On `facedata`, RSDA's own `"centers"` method stops with an error, so this one case has no reference.
+
+**Distance embeddings** use the full n × n distance matrix of any library measure:
+
+- `"classical"` (Torgerson MDS): deterministic. For the Euclidean distance it equals PCA of the flattened bounds. `info["negative_share"]` > 0 shows that the distance is not Euclidean.
+- `"smacof"` (metric MDS, scikit-learn, started from the classical solution): preserves the distances better (lower `stress1`).
+- `"tsne"`: preserves neighborhoods (highest `trustworthiness`). Distances between clusters and cluster sizes in a t-SNE plot are not meaningful, so no stress is reported.
+
+In every embedding each sample becomes a point; interval widths only enter through the distances.
 
 ### Choosing the number of clusters (`cluster_number_analysis` module)
 
@@ -406,6 +449,7 @@ All `visualize` methods are class methods and return the matplotlib figure and a
 ```python
 from interClusLib.visualization import Interval2d, Interval3d, IntervalRadarChart, Dendrogram
 from interClusLib.visualization import IntervalMidpointWidth, FuzzyMembershipPlot, IntervalSOMPlot
+from interClusLib.visualization import SilhouettePlot, IntervalPCAPlot, DistanceEmbeddingPlot
 from interClusLib.visualization.HeatMap import HeatMap
 
 fig, ax = Interval2d.visualize(intervals=X[:, :2], labels=kmeans.labels_, centroids=kmeans.centroids_[:, :2])
@@ -423,6 +467,16 @@ fig, ax, order = FuzzyMembershipPlot.visualize(fcm, threshold=0.6)
 # and every node's prototype as one bar per feature, scaled to the data range
 fig, ax = IntervalSOMPlot.u_matrix(som)
 fig, ax = IntervalSOMPlot.prototypes(som, feature_names=data.features)
+
+# Silhouette plot (one bar per sample, grouped by cluster); takes the measure from the model
+fig, ax, values = SilhouettePlot.visualize(model=kmeans)
+
+# Interval PCA: rectangles on the principal plane, projected centroids, correlation circle
+fig, axes, pca = IntervalPCAPlot.visualize(X, kmeans.labels_, centroids=kmeans.centroids_, method="vertices",
+                                           feature_names=data.features)
+
+# 2-D map of the clustering's distance matrix: method="classical", "smacof" or "tsne"
+fig, ax, coords, info = DistanceEmbeddingPlot.visualize(model=kmeans, method="smacof")
 
 # Dendrogram of a fitted agglomerative model
 fig, ax, dendro = Dendrogram.visualize(agg.get_dendrogram_data(), truncate_mode="level", p=4)
@@ -463,6 +517,7 @@ InterClusLib/
 ├── interClusLib/                # Main package
 │   ├── clustering/              # Clustering algorithms
 │   ├── cluster_number_analysis/ # Elbow method, L method, Gap statistic
+│   ├── decomposition/           # Interval PCA, MDS and t-SNE embeddings
 │   ├── evaluation/              # Evaluation indices
 │   ├── metric/                  # Distances and similarities
 │   ├── preprocessing/           # Inverted intervals, missing values, normalization
@@ -505,6 +560,11 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 - Kohonen, T., & Somervuo, P. (1998). Self-organizing maps of symbol strings. *Neurocomputing*, 21, 19–30.
 - El Golli, A., Conan-Guez, B., & Rossi, F. (2004). A self-organizing map for dissimilarity data. In *Classification, Clustering, and Data Mining Applications* (IFCS 2004). Springer.
 - Pełka, M. (2016). A comparison study for spectral, ensemble and spectral-mean shift clustering approaches for interval-valued symbolic data. In A. Wilhelm & H. Kestler (Eds.), *Analysis of Large and Complex Data*. Springer.
+- Cazes, P., Chouakria, A., Diday, E., & Schektman, Y. (1997). Extension de l'analyse en composantes principales à des données de type intervalle. *Revue de Statistique Appliquée*, 45(3), 5–24.
+- Torgerson, W. S. (1952). Multidimensional scaling: I. Theory and method. *Psychometrika*, 17(4), 401–419.
+- Kruskal, J. B. (1964). Multidimensional scaling by optimizing goodness of fit to a nonmetric hypothesis. *Psychometrika*, 29(1), 1–27.
+- van der Maaten, L., & Hinton, G. (2008). Visualizing data using t-SNE. *Journal of Machine Learning Research*, 9, 2579–2605.
+- Venna, J., & Kaski, S. (2001). Neighborhood preservation in nonlinear projection methods: an experimental study. In *ICANN 2001*. Springer.
 - Kaufman, L., & Rousseeuw, P. J. (1990). *Finding Groups in Data: An Introduction to Cluster Analysis*. Wiley.
 
 - de Carvalho, F. A. T. (2007). Fuzzy c-means clustering methods for symbolic interval data. *Pattern Recognition Letters*, 28(4), 423–437.
