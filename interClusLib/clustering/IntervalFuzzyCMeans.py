@@ -1,6 +1,10 @@
 import numpy as np
 from interClusLib.metric import distance_matrix
 from interClusLib.clustering.AbstractIntervalClustering import AbstractIntervalClustering
+import warnings
+import logging
+
+logger = logging.getLogger(__name__)
 
 class IntervalFuzzyCMeans(AbstractIntervalClustering):
     """
@@ -254,7 +258,7 @@ class IntervalFuzzyCMeans(AbstractIntervalClustering):
         prev_objective = float('inf')
         objectives = []
         
-        print(f"Starting Fuzzy C-Means with {n_samples} samples, {self.n_clusters} clusters...")
+        logger.info(f"Starting Fuzzy C-Means with {n_samples} samples, {self.n_clusters} clusters...")
         
         for iteration in range(self.max_iter):
             # Store previous membership for convergence check
@@ -289,14 +293,14 @@ class IntervalFuzzyCMeans(AbstractIntervalClustering):
             )
             
             if converged:
-                print(f"Converged after {iteration + 1} iterations")
+                logger.info(f"Converged after {iteration + 1} iterations")
                 break
             
             prev_objective = current_objective
             
             # Progress indicator for large iterations
             if iteration % 10 == 0 and iteration > 0:
-                print(f"Iteration {iteration}: objective = {current_objective:.6f}, "
+                logger.info(f"Iteration {iteration}: objective = {current_objective:.6f}, "
                       f"membership change = {membership_change:.6f}")
         
         # Store final results
@@ -306,7 +310,7 @@ class IntervalFuzzyCMeans(AbstractIntervalClustering):
         self.labels_ = self.get_crisp_assignments()
         self.train_data = intervals
         
-        print(f"Final objective: {self.objective_:.6f}")
+        logger.info(f"Final objective: {self.objective_:.6f}")
         return self
 
     def predict(self, intervals):
@@ -403,10 +407,10 @@ class IntervalFuzzyCMeans(AbstractIntervalClustering):
         metric_is_sim = self.isSim if distance_func is self.distance_func else bool(kwargs.get('is_similarity', False))
         results = {metric: {} for metric in metrics}
         
-        print(f"Computing metrics for k={min_clusters} to {max_clusters} with {n_init} initializations each...")
+        logger.info(f"Computing metrics for k={min_clusters} to {max_clusters} with {n_init} initializations each...")
         
         for k in range(min_clusters, max_clusters + 1):
-            print(f"Processing k={k}...")
+            logger.info(f"Processing k={k}...")
             
             best_objective = float('inf')
             best_model = None
@@ -432,10 +436,10 @@ class IntervalFuzzyCMeans(AbstractIntervalClustering):
                         best_model = model
                         
                 except Exception as e:
-                    print(f"Error in k={k}, init={init}: {e}")
+                    warnings.warn(f"Error in k={k}, init={init}: {e}")
             
             if best_model is None:
-                print(f"Failed to fit k={k}")
+                warnings.warn(f"Failed to fit k={k}")
                 continue
             
             # Compute metrics
@@ -454,7 +458,7 @@ class IntervalFuzzyCMeans(AbstractIntervalClustering):
                     )
                     results[metric_name][k] = metric_value
                 except Exception as e:
-                    print(f"Error computing {metric_name} for k={k}: {e}")
+                    warnings.warn(f"Error computing {metric_name} for k={k}: {e}")
         
         return results
 

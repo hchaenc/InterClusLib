@@ -1,9 +1,11 @@
 import numpy as np
-from warnings import warn
-import matplotlib.pyplot as plt
-from scipy.cluster.hierarchy import linkage as scipy_linkage, fcluster, dendrogram as scipy_dendrogram
+from scipy.cluster.hierarchy import linkage as scipy_linkage, fcluster
 from interClusLib.metric import distance_matrix
 from interClusLib.clustering.AbstractIntervalClustering import AbstractIntervalClustering
+import warnings
+import logging
+
+logger = logging.getLogger(__name__)
 
 class IntervalAgglomerativeClustering(AbstractIntervalClustering):
     """
@@ -104,7 +106,7 @@ class IntervalAgglomerativeClustering(AbstractIntervalClustering):
         nonempty = counts > 0
         centroids[nonempty] /= counts[nonempty, None, None]
         for cluster_id in np.where(~nonempty)[0]:
-            print(f"Warning: Cluster {cluster_id} is empty.")  # centroid stays zero
+            warnings.warn(f"Cluster {cluster_id} is empty; its centroid is set to zero.")
         
         return centroids
 
@@ -169,7 +171,7 @@ class IntervalAgglomerativeClustering(AbstractIntervalClustering):
         # Special case for Ward linkage
         scipy_method = self._linkage_map[self.linkage]
         if self.linkage == 'ward' and self.distance_func != 'euclidean':
-            warn("Ward linkage is designed to work with Euclidean distance. "
+            warnings.warn("Ward linkage is designed to work with Euclidean distance. "
                 "The results may not be optimal with other distance metrics.")
         
         # Compute the linkage matrix using SciPy
@@ -255,32 +257,6 @@ class IntervalAgglomerativeClustering(AbstractIntervalClustering):
             'n_leaves': self.n_samples_
         }
 
-    def plot_dendrogram(self, **kwargs):
-        """
-        Plot the dendrogram of the hierarchical clustering.
-        
-        Parameters
-        ----------
-        **kwargs : dict
-            Additional arguments to pass to scipy.cluster.hierarchy.dendrogram
-            
-        Returns
-        -------
-        dict
-            Dendrogram data returned by scipy's dendrogram function
-        """
-        if self.linkage_matrix_ is None:
-            raise RuntimeError("Model not fitted yet.")
-        
-        plt.figure(figsize=kwargs.pop('figsize', (10, 7)))
-        dendrogram_data = scipy_dendrogram(self.linkage_matrix_, **kwargs)
-        plt.title(f'Hierarchical Clustering Dendrogram ({self.linkage} linkage)')
-        plt.xlabel('Sample Index')
-        plt.ylabel('Distance')
-        plt.show()
-        
-        return dendrogram_data
-
     def compute_metrics_for_k_range(self, intervals, min_clusters=2, max_clusters=10,
                                metrics=['distortion', 'silhouette', 'calinski_harabasz', 'davies_bouldin', 'dunn'],
                                distance_func=None, linkage=None, **kwargs):
@@ -337,11 +313,11 @@ class IntervalAgglomerativeClustering(AbstractIntervalClustering):
         )
 
         if can_reuse_tree:
-            print("Reusing existing linkage matrix for efficiency...")
+            logger.info("Reusing existing linkage matrix for efficiency...")
             linkage_matrix = self.linkage_matrix_
             intervals_data = self.train_data
         else:
-            print("Computing new linkage matrix...")
+            logger.info("Computing new linkage matrix...")
             # Create temporary instance for computation
             temp_instance = self.__class__(
                 n_clusters=min_clusters, 
@@ -359,7 +335,7 @@ class IntervalAgglomerativeClustering(AbstractIntervalClustering):
 
         # Compute metrics for each k value
         for k in range(min_clusters, max_clusters + 1):
-            print(f"Computing metrics for k={k}...")
+            logger.info(f"Computing metrics for k={k}...")
             
             try:
                 # Cut the tree to get cluster assignments for k clusters
@@ -381,10 +357,10 @@ class IntervalAgglomerativeClustering(AbstractIntervalClustering):
                         )
                         results[metric_name][k] = metric_value
                     except Exception as e:
-                        print(f"Error calculating {metric_name} for k={k}: {e}")
+                        warnings.warn(f"Error calculating {metric_name} for k={k}: {e}")
                         
             except Exception as e:
-                print(f"Error computing metrics for k={k}: {e}")
+                warnings.warn(f"Error computing metrics for k={k}: {e}")
         
         return results
 
@@ -433,7 +409,7 @@ class IntervalAgglomerativeClustering(AbstractIntervalClustering):
         results = {}
         for k in k_range:
             if k < 1 or k > self.n_samples_:
-                print(f"Warning: k={k} is outside valid range [1, {self.n_samples_}]")
+                warnings.warn(f"k={k} is outside valid range [1, {self.n_samples_}]")
                 continue
                 
             cluster_assignments = fcluster(

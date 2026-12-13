@@ -1,6 +1,10 @@
 import numpy as np
 from interClusLib.metric import distance_matrix
 from interClusLib.clustering.AbstractIntervalClustering import AbstractIntervalClustering
+import warnings
+import logging
+
+logger = logging.getLogger(__name__)
 
 class IntervalKMeans(AbstractIntervalClustering):
     """
@@ -52,7 +56,7 @@ class IntervalKMeans(AbstractIntervalClustering):
             try:
                 self.random_state = np.random.RandomState(random_state)
             except:
-                print(f"Warning: Could not use random_state={random_state}, using default seed 42 instead")
+                warnings.warn(f"Could not use random_state={random_state}, using default seed 42 instead")
                 self.random_state = np.random.RandomState(42)
 
     def _init_centroids_random(self, intervals):
@@ -284,7 +288,7 @@ class IntervalKMeans(AbstractIntervalClustering):
                     best_n_iter = n_iter
                     
             except Exception as e:
-                print(f"Warning: Initialization {init_run} failed: {e}")
+                warnings.warn(f"Initialization {init_run} failed: {e}")
                 continue
 
         if best_labels is None:
@@ -393,7 +397,7 @@ class IntervalKMeans(AbstractIntervalClustering):
         
         # Compute metrics for each k value
         for k in range(min_clusters, max_clusters + 1):
-            print(f"Computing metrics for k={k}...")
+            logger.info(f"Computing metrics for k={k}...")
             
             try:
                 model = self.__class__(
@@ -421,10 +425,10 @@ class IntervalKMeans(AbstractIntervalClustering):
                         )
                         results[metric][k] = metric_value
                     except Exception as e:
-                        print(f"Error calculating {metric} for k={k}: {e}")
+                        warnings.warn(f"Error calculating {metric} for k={k}: {e}")
                         
             except Exception as e:
-                print(f"Error fitting model for k={k}: {e}")
+                warnings.warn(f"Error fitting model for k={k}: {e}")
         
         return results
 

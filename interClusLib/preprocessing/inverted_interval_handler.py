@@ -3,6 +3,9 @@ import numpy as np
 from interClusLib.IntervalData import IntervalData
 from typing import Dict, Optional, Union
 from enum import Enum
+import logging
+
+logger = logging.getLogger(__name__)
 
 class InversionAction(Enum):
     """Actions to take when inverted intervals are found"""
@@ -151,11 +154,11 @@ class InvertedIntervalHandler:
         check_results = self.check_intervals(interval_data)
         
         if not check_results['has_inverted']:
-            print("No inverted intervals found.")
+            logger.info("No inverted intervals found.")
             return result_data
         
         if action == InversionAction.IGNORE:
-            print(f"Ignoring {check_results['total_inverted']} inverted intervals.")
+            logger.info(f"Ignoring {check_results['total_inverted']} inverted intervals.")
             return result_data
         
         # Apply the specified action
@@ -187,7 +190,7 @@ class InvertedIntervalHandler:
             data_copy.at[row, upper_col] = lower_val
             swapped_count += 1
         
-        print(f"Swapped bounds for {swapped_count} inverted intervals.")
+        logger.info(f"Swapped bounds for {swapped_count} inverted intervals.")
         
         # Return new IntervalData instance
         return IntervalData(data_copy)
@@ -200,7 +203,7 @@ class InvertedIntervalHandler:
         
         if rows_to_remove:
             data_copy = data_copy.drop(index=rows_to_remove).reset_index(drop=True)
-            print(f"Removed {len(rows_to_remove)} rows with inverted intervals.")
+            logger.info(f"Removed {len(rows_to_remove)} rows with inverted intervals.")
         
         return IntervalData(data_copy)
     
@@ -219,7 +222,7 @@ class InvertedIntervalHandler:
             data_copy.at[row, upper_col] = np.nan
             nan_count += 1
         
-        print(f"Set {nan_count} inverted intervals to NaN.")
+        logger.info(f"Set {nan_count} inverted intervals to NaN.")
         
         return IntervalData(data_copy)
     

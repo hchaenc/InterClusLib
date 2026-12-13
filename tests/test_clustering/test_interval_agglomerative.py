@@ -120,15 +120,11 @@ class TestIntervalAgglomerativeClustering(unittest.TestCase):
         # 创建一个标签数组，其中没有分配给簇1的样本
         empty_cluster_labels = np.zeros(len(self.simple_data))
         
-        # 使用with语句捕获打印的警告消息
-        import io
-        from contextlib import redirect_stdout
-        f = io.StringIO()
-        with redirect_stdout(f):
+        # 空簇会发出 UserWarning
+        with self.assertWarnsRegex(UserWarning, "Cluster 1 is empty"):
             empty_centroids = hclust._compute_centroids(self.simple_data, empty_cluster_labels, 2)
         
-        # 验证警告消息和结果
-        self.assertIn("Warning: Cluster 1 is empty", f.getvalue())
+        # 验证结果
         self.assertEqual(empty_centroids.shape, (2, 2, 2))
         np.testing.assert_array_almost_equal(empty_centroids[0], np.mean(self.simple_data, axis=0))
         np.testing.assert_array_equal(empty_centroids[1], np.zeros((2, 2)))

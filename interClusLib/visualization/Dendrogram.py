@@ -1,3 +1,4 @@
+import warnings
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.cluster.hierarchy import dendrogram as scipy_dendrogram
@@ -156,7 +157,8 @@ class Dendrogram(AbstractIntervalVisualization):
             actual_clusters = len(np.unique(
                 fcluster(linkage_matrix, color_threshold, criterion='distance')
             ))
-            print(f"Requested clusters: {n_clusters}, Actual clusters: {actual_clusters}")
+            if actual_clusters != n_clusters:
+                warnings.warn(f"Requested {n_clusters} clusters, but the color threshold gives {actual_clusters}")
             title = f"{title} (requested n_clusters={n_clusters}, actual={actual_clusters})"
         
         # Determine axis orientation

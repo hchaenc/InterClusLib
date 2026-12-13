@@ -4,6 +4,9 @@ import os
 import re
 from abc import ABC, abstractmethod
 from typing import List, Tuple, Optional, Union
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 class IntervalDataLoader(ABC):
@@ -344,12 +347,12 @@ class IntervalData:
     def save_to_csv(self, file_path: str, **kwargs) -> None:
         """Save data to CSV file"""
         self._data.to_csv(file_path, index=False, **kwargs)
-        print(f"Data saved to {file_path}")
+        logger.info(f"Data saved to {file_path}")
 
     def save_to_excel(self, file_path: str, **kwargs) -> None:
         """Save data to Excel file"""
         self._data.to_excel(file_path, index=False, **kwargs)
-        print(f"Data saved to {file_path}")
+        logger.info(f"Data saved to {file_path}")
     
     # Information methods
     def summary(self) -> None:

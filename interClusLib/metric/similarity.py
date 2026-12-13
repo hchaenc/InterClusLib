@@ -139,32 +139,3 @@ SIMILARITY_FUNCTIONS = {
     "bidirectional_prod": bidirectional_similarity_prod,
     "hedjazi": hedjazi_similarity,
 }
-
-
-# Convenience function to convert similarities to distances
-def similarity_to_distance(similarity_func):
-    """
-    Convert a similarity function to a distance function.
-    Distance = 1 - Similarity
-
-    Parameters:
-        similarity_func: A similarity function from SIMILARITY_FUNCTIONS
-
-    Returns:
-        function: A distance function with the same signature
-    """
-    def distance_wrapper(interval1, interval2):
-        similarity = similarity_func(interval1, interval2)
-        return 1.0 - similarity
-
-    return distance_wrapper
-
-
-# Distance versions of similarity functions
-SIMILARITY_DISTANCE_FUNCTIONS = {
-    "jaccard_distance": similarity_to_distance(jaccard_similarity),
-    "dice_distance": similarity_to_distance(dice_similarity),
-    "bidirectional_min_distance": similarity_to_distance(bidirectional_similarity_min),
-    "bidirectional_prod_distance": similarity_to_distance(bidirectional_similarity_prod),
-    "hedjazi_distance": similarity_to_distance(hedjazi_similarity),
-}

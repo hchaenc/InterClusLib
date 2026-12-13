@@ -298,6 +298,17 @@ fig, ax, dendro = Dendrogram.visualize(agg.get_dendrogram_data(), truncate_mode=
 HeatMap.draw_heat_map(pairwise_distance(X[:50], metric="hausdorff"))
 ```
 
+## Messages and logging
+
+The library does not print progress messages. Problems that do not stop the computation (an empty cluster, an evaluation index that could not be computed for some k, an imputation that created inverted intervals) are reported with `warnings.warn`. Progress messages (iterations, convergence, how many values were filled or swapped) are logged at INFO level through the `logging` module, under the `interClusLib` logger. To see them:
+
+```python
+import logging
+logging.basicConfig(level=logging.INFO)
+```
+
+`summary()`, `info()` and the `print_report()` methods print on purpose.
+
 ## Examples
 
 The `examples` directory contains Jupyter notebooks:

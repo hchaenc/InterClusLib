@@ -152,3 +152,27 @@ def test_fill_mean_keeps_intervals_valid():
     df = pd.DataFrame({'a_lower': [0.0, 1.0, 2.0, np.nan], 'a_upper': [10.0, 11.0, 12.0, 0.5]})
     out = quiet(MissingValueImputor().fix_missing_values, IntervalData(df), action='fill_mean')
     assert out.data.loc[3, 'a_lower'] <= out.data.loc[3, 'a_upper']
+
+
+# ---------------------------------------------------------------- step 7: messages
+def test_progress_messages_go_to_logging_not_stdout(capsys, caplog):
+    import logging
+    from interClusLib.clustering import IntervalFuzzyCMeans
+    with caplog.at_level(logging.INFO, logger="interClusLib"):
+        IntervalFuzzyCMeans(n_clusters=2, random_state=0).fit(blobs(n=60, k=2))
+    assert capsys.readouterr().out == ""
+    assert any("Converged" in r.getMessage() or "Final objective" in r.getMessage() for r in caplog.records)
+
+
+def test_metric_errors_are_warnings(monkeypatch):
+    from interClusLib.clustering import IntervalKMeans
+    from interClusLib.evaluation import EVALUATION
+
+    def broken(**kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setitem(EVALUATION, "silhouette", broken)
+    with pytest.warns(UserWarning, match="Error calculating silhouette"):
+        res = IntervalKMeans(n_init=1, random_state=0).compute_metrics_for_k_range(
+            blobs(n=60), min_clusters=2, max_clusters=2, metrics=["silhouette", "distortion"])
+    assert 2 in res["distortion"] and 2 not in res["silhouette"]

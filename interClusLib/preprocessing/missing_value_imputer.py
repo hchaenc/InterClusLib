@@ -4,6 +4,9 @@ import warnings
 from typing import Dict, Optional, Union
 from enum import Enum
 from interClusLib.IntervalData import IntervalData
+import logging
+
+logger = logging.getLogger(__name__)
 
 class MissingValueAction(Enum):
     """Actions to take when missing values are found"""
@@ -151,11 +154,11 @@ class MissingValueImputor:
         check_results = self.check_missing_values(interval_data)
         
         if not check_results['has_missing']:
-            print("No missing values found.")
+            logger.info("No missing values found.")
             return result_data
         
         if action == MissingValueAction.IGNORE:
-            print(f"Ignoring {check_results['total_missing']} missing values.")
+            logger.info(f"Ignoring {check_results['total_missing']} missing values.")
             return result_data
         
         # Apply the specified action
@@ -185,7 +188,7 @@ class MissingValueImputor:
         
         if rows_to_remove:
             data_copy = data_copy.drop(index=rows_to_remove).reset_index(drop=True)
-            print(f"Removed {len(rows_to_remove)} rows with missing values.")
+            logger.info(f"Removed {len(rows_to_remove)} rows with missing values.")
         
         return IntervalData(data_copy)
     
@@ -234,7 +237,7 @@ class MissingValueImputor:
             data_copy.loc[only_upper, upper_col] = lower[only_upper] + width
             filled_count += int(lower_missing.sum() + upper_missing.sum())
 
-        print(f"Filled {filled_count} missing values with {statistic}.")
+        logger.info(f"Filled {filled_count} missing values with {statistic}.")
 
         return IntervalData(data_copy)
 
@@ -261,7 +264,7 @@ class MissingValueImputor:
                     filled_count += missing_count - data_copy[col].isna().sum()
 
         self._warn_if_inverted(data_copy, interval_data.interval_pairs, method)
-        print(f"Filled {filled_count} missing values using {method} fill.")
+        logger.info(f"Filled {filled_count} missing values using {method} fill.")
 
         return IntervalData(data_copy)
 
@@ -277,7 +280,7 @@ class MissingValueImputor:
                     data_copy[col] = data_copy[col].fillna(fill_value)
 
         self._warn_if_inverted(data_copy, interval_data.interval_pairs, "custom value")
-        print(f"Filled {filled_count} missing values with custom value {fill_value}.")
+        logger.info(f"Filled {filled_count} missing values with custom value {fill_value}.")
 
         return IntervalData(data_copy)
     
