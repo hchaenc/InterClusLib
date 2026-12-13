@@ -1,313 +1,340 @@
 # InterClusLib
 
-InterClusLib is a Python library focused on interval data clustering analysis and visualization. It provides various clustering algorithms, preprocessing tools, evaluation methods, and visualization capabilities.
+InterClusLib is a Python library for clustering and visualizing interval-valued data. It provides clustering algorithms, preprocessing tools, distance and similarity measures for intervals, evaluation indices, methods for choosing the number of clusters, and plots.
 
 ## Features
 
-- Multiple interval data clustering algorithms (K-Means, Fuzzy C-Means, Hierarchical Clustering, etc.)
-- Complete data preprocessing toolkit (normalization, outlier detection, imputation)
-- Various clustering evaluation metrics and methods (Elbow Method, Gap Statistic, L Method, etc.)
-- Rich visualization tools (Heat Maps, Dendrograms, 2D/3D Interval Plots, Radar Charts, Parallel Coordinates)
-- Flexible distance metrics and similarity calculations
-- Detailed examples and documentation
+- Clustering algorithms for interval data: K-Means, Fuzzy C-Means (with optional adaptive weights) and agglomerative hierarchical clustering
+- Preprocessing: handling of inverted intervals (lower > upper), missing-value imputation, normalization
+- Interval distances (Hausdorff, Euclidean, Manhattan, Chebyshev, cosine) and similarities (Jaccard, Dice, bidirectional, Hedjazi)
+- Evaluation indices: distortion, silhouette, Calinski-Harabasz, Davies-Bouldin, Dunn
+- Choosing the number of clusters: Elbow method, L method, Gap statistic
+- Visualization: 2D/3D interval plots, parallel coordinates, radar charts, dendrograms, heat maps
 
 ## Installation
-
-Install the latest stable version using pip (After uploading to PyPi):
-
-```bash
-pip install intercluslib
-```
 
 Install the development version from source:
 
 ```bash
-git clone https://github.com/hchaenc/intercluslib.git
-cd intercluslib
+git clone https://github.com/hchaenc/InterClusLib.git
+cd InterClusLib
 pip install -e .
 ```
 
+The package is not yet published on PyPI.
+
 ### Dependencies
 
-- Python (>=3.6)
-- NumPy (>=1.17.0)
-- pandas (>=1.0.0)
-- scikit-learn (>=0.23.0)
-- matplotlib (>=3.3.0)
-- scipy (>=1.5.0)
+Installed automatically by `pip install`:
 
-## Quick Start
+- NumPy
+- pandas
+- SciPy
+- scikit-learn (used by the L method)
+- matplotlib
+- seaborn (used by `HeatMap`)
 
-Here's a simple example demonstrating how to use InterClusLib for interval data clustering analysis:
+The test suite is run with Python 3.12, NumPy 1.26, pandas 2.2, SciPy 1.13, scikit-learn 1.4, matplotlib 3.10 and seaborn 0.13.
+
+## Data format
+
+All algorithms work on a NumPy array of shape `(n_samples, n_dims, 2)`, where the last axis is `[lower, upper]`.
+
+`IntervalData` wraps a pandas DataFrame whose interval columns are named `<feature>_lower` and `<feature>_upper` (case-insensitive). Other columns are kept but ignored. `get_intervals()` returns the array.
 
 ```python
 from interClusLib.IntervalData import IntervalData
-from interClusLib.preprocessing import min_max_normalize
-from interClusLib.clustering.IntervalKMeans import IntervalKMeans
-from interClusLib.visualization import Interval3d, IntervalParallelCoordinates
-from interClusLib.evaluation import *
-from interClusLib.cluster_number_analysis import *
 
-# Load example data
-temp_data = IntervalData.from_csv("ModifiedChinaTemp.csv")
-temp_data.summary()
+data = IntervalData.from_csv("examples/ChinaModified.csv")   # columns Season_1_lower, Season_1_upper, ...
+data.summary()
+X = data.get_intervals()                                     # shape (n_samples, 4, 2)
 
-# Data preprocessing
-data = temp_data.get_intervals()
-data = min_max_normalize(data)
+# Synthetic data for experiments
+blobs = IntervalData.make_interval_blobs(n_samples=300, n_clusters=3, n_dims=4, random_state=0)
+```
 
-# Perform clustering using Interval K-Means
-kmeans = IntervalKMeans(n_clusters=3, max_iter=1000, distance_func='euclidean', random_state=43)
-kmeans.fit(data)
+## Quick Start
 
-# Visualize evaluation results
-fig, ax = Interval3d.visualize(intervals=data, labels=kmeans.labels_, centroids=kmeans.centroids_, margin=0.01)
+Run from the repository root:
 
-# Calculate evlauation
+```python
+from interClusLib.IntervalData import IntervalData
+from interClusLib.preprocessing import InvertedIntervalHandler, MissingValueImputor, MinMaxNormalizer
+from interClusLib.clustering import IntervalKMeans
+from interClusLib.cluster_number_analysis import LMethod
+from interClusLib.visualization import IntervalParallelCoordinates
+
+# Load the example data (it contains inverted intervals and missing values on purpose)
+raw = IntervalData.from_csv("examples/ChinaModified.csv")
+
+# Preprocessing
+data = InvertedIntervalHandler().fix_inverted_intervals(raw, action="swap")
+data = MissingValueImputor().fix_missing_values(data, action="fill_mean")
+data = MinMaxNormalizer().fit_transform(data)
+X = data.get_intervals()
+
+# Clustering
+kmeans = IntervalKMeans(n_clusters=3, distance_func="euclidean", random_state=43)
+kmeans.fit(X)
+print(kmeans.labels_[:10])
+print(kmeans.centroids_.shape)   # (3, 4, 2)
+
+# Plot the clusters
+fig, ax = IntervalParallelCoordinates.visualize(intervals=X, labels=kmeans.labels_, centroids=kmeans.centroids_)
+
+# Evaluation indices for k = 2..10
 metric_results = kmeans.compute_metrics_for_k_range(
-    data,
-    min_clusters=2,
-    max_clusters=10,
-    metrics=['distortion', 'silhouette', 'davies_bouldin','calinski_harabasz','dunn'],
+    X, min_clusters=2, max_clusters=10,
+    metrics=["distortion", "silhouette", "davies_bouldin", "calinski_harabasz", "dunn"],
 )
 
-# Find Optimal Cluster Number
+# Choose the number of clusters
 l_method = LMethod(min_clusters=2, max_clusters=10)
-optimal_k_l = l_method.evaluate(metric_results['distortion'])
-plt = l_method.plot()
-print(f"L Method optimal k: {optimal_k_l}")
+optimal_k = l_method.evaluate(metric_results["distortion"])
+print(f"L method optimal k: {optimal_k}")
 ```
+
 ## Detailed Features
 
-### Clustering Algorithms (`clustering` module)
+### Clustering algorithms (`clustering` module)
 
-InterClusLib provides several clustering algorithms specifically designed for interval data:
+Every algorithm takes `distance_func`, which is either the name of a built-in distance or similarity (see [Distances and similarities](#distances-and-similarities-metric-module)) or a callable. For a callable that returns a similarity, pass `is_similarity=True`.
 
 #### Interval K-Means
 
 ```python
-from intercluslib.clustering import IntervalKMeans
+from interClusLib.clustering import IntervalKMeans
 
-# Create K-Means model and fit data
-kmeans = IntervalKMeans(n_clusters=4, max_iter=300, random_state=42)
-kmeans.fit(data)
+kmeans = IntervalKMeans(n_clusters=4, max_iter=300, distance_func="hausdorff", random_state=42)
+kmeans.fit(X)
 
 print(kmeans.labels_)
-
-# Get cluster centers
-centers = kmeans.cluster_centers_
+centers = kmeans.centroids_          # shape (n_clusters, n_dims, 2)
+new_labels = kmeans.predict(X[:5])
 ```
 
 #### Interval Fuzzy C-Means
 
 ```python
-from intercluslib.clustering import IntervalFuzzyCMeans
+from interClusLib.clustering import IntervalFuzzyCMeans
 
-# Create Fuzzy C-Means model
-fcm = IntervalFuzzyCMeans(n_clusters=4, m=2.0, max_iter=300)
-fcm.fit(data)
+fcm = IntervalFuzzyCMeans(n_clusters=4, m=2.0, max_iter=300, random_state=0)
+fcm.fit(X)
 
-print(fcm.U)
+print(fcm.U.shape)                   # membership matrix, shape (n_samples, n_clusters)
+print(fcm.get_crisp_assignments()[:10])
+centers = fcm.centroids_
 ```
 
-#### Interval Agglomerative Clustering
+With `adaptive_weights=True`, each dimension gets a weight that is learned during fitting (de Carvalho, 2007).
+
+#### Interval agglomerative clustering
 
 ```python
-from intercluslib.clustering import IntervalAgglomerativeClustering
+from interClusLib.clustering import IntervalAgglomerativeClustering
 
-# Create hierarchical clustering model
-agg_clustering = IntervalAgglomerativeClustering(
-    n_clusters=4, 
-    linkage='ward', 
-    distance_metric='euclidean'
-)
-agg_clustering.fit(data)
+agg = IntervalAgglomerativeClustering(n_clusters=4, linkage="average", distance_func="jaccard")
+agg.fit(X)
 
-print(agg_clustering.labels_)
+print(agg.labels_)
 ```
 
-### Preprocessing Tools (`preprocessing` module)
+`linkage` is one of `"single"`, `"complete"`, `"average"` and `"ward"`. Ward linkage is only meaningful with `distance_func="euclidean"`; with other measures a warning is issued.
 
-#### Normalization
+#### Cluster centers when using similarities
 
-```python
-from intercluslib.preprocessing import MinMaxNormalizer, ZScoreNormalizer
+K-Means and Fuzzy C-Means always compute a cluster center as the (membership-weighted) mean of the lower bounds and the mean of the upper bounds. This mean minimizes the sum of squared Euclidean distances, so it is the exact center update only for `distance_func="euclidean"`. With any other distance (for example Hausdorff or Manhattan) or with a similarity (Jaccard, Dice, bidirectional, Hedjazi), it is an approximation: the assignment step uses the chosen measure, but the center is not the one that optimizes it, and the objective is not guaranteed to decrease at every iteration. Agglomerative clustering does not use centers to build the tree, so it has no such approximation (its `centroids_` are only used by `predict`).
 
-# Min-Max normalization
-min_max = MinMaxNormalizer()
-data_normalized = min_max.fit_transform(data)
+### Preprocessing tools (`preprocessing` module)
 
-# Z-score normalization
-z_score = ZScoreNormalizer()
-data_standardized = z_score.fit_transform(data)
-```
+All preprocessing tools take and return an `IntervalData` object.
 
-#### Inverted Interval
+#### Inverted intervals
 
 ```python
 from interClusLib.preprocessing import InvertedIntervalHandler
 
-# Create handler instance
 handler = InvertedIntervalHandler()
 
-# Check for inverted intervals
-results = handler.check_intervals(interval_data)
+results = handler.check_intervals(raw)
 print(f"Found {results['total_inverted']} inverted intervals")
 
-# Fix inverted intervals by swapping bounds
-fixed_data = handler.fix_inverted_intervals(interval_data, action='swap')
+# action: 'swap', 'remove' (drop the row), 'set_nan' or 'ignore'
+fixed = handler.fix_inverted_intervals(raw, action="swap")
 
-# Or use convenience method for one-step processing
-fixed_data = InvertedIntervalHandler.validate_and_fix(
-    interval_data, 
-    action='swap',  # Options: 'swap', 'remove', 'set_nan', 'set_equal', 'ignore'
-    show_report=True
-)
+# Or check, report and fix in one call
+fixed = InvertedIntervalHandler.validate_and_fix(raw, action="swap", show_report=True)
 ```
 
-#### Missing Data Imputation
+#### Missing values
 
 ```python
 from interClusLib.preprocessing import MissingValueImputor
 
-# Create imputor instance
 imputor = MissingValueImputor()
 
-# Check for missing values
-results = imputor.check_missing_values(interval_data)
+results = imputor.check_missing_values(fixed)
 print(f"Found {results['total_missing']} missing intervals")
 
-# Impute missing values using different methods
-data_imputed = imputor.fix_missing_values(interval_data, action='fill_mean')
+imputed = imputor.fix_missing_values(fixed, action="fill_mean")
 
-# Or use convenience method
-data_imputed = MissingValueImputor.validate_and_fix(
-    interval_data,
-    action='fill_mean',
-    show_report=True
-)
+# Or check, report and fix in one call
+imputed = MissingValueImputor.validate_and_fix(fixed, action="fill_mean", show_report=True)
 ```
 
-### Evaluation Methods (`evaluation` module)
+Available actions:
+
+| Action | What it does |
+|---|---|
+| `drop_rows` | Drop rows with a missing bound (default) |
+| `fill_mean`, `fill_median`, `fill_mode` | Use the mean / median / mode of the midpoints and widths of the complete intervals of the same feature. A missing interval gets `midpoint ± width/2`; a missing single bound gets the other bound ∓ width. The result is never inverted. |
+| `fill_forward`, `fill_backward` | Forward / backward fill each bound column |
+| `fill_custom` | Fill with `fill_value` |
+| `ignore` | Keep the missing values |
+
+The column-wise actions (`fill_forward`, `fill_backward`, `fill_custom`) can create inverted intervals; a warning is issued when they do.
+
+#### Normalization
 
 ```python
-from interClusLib.cluster_number_analysis import ElbowMethodEvaluator, GapStatisticEvaluator, LMethodEvaluator
+from interClusLib.preprocessing import MinMaxNormalizer, ZScoreNormalizer
 
-# Determine optimal number of clusters using Elbow Method
-elbow = ElbowMethod()
-optimal_k_elbow = elbow.evaluate(metric_results['distortion'])
+data_minmax = MinMaxNormalizer(feature_range=(0, 1)).fit_transform(imputed)
 
-# Gap Statistic method
-gap = GapStatistic(min_clusters=2, max_clusters=15, n_refs=10)
-optimal_k = gap.evaluate(
-    eval_data=metric_results['distortion'],
-    raw_data=data,
-    cluster_func=cluster
-)
+z_score = ZScoreNormalizer()
+data_z = z_score.fit_transform(imputed)
+original = z_score.inverse_transform(data_z)
+```
 
-# L Method
+| Normalizer | Transform per feature | Keeps overlap-based similarities |
+|---|---|---|
+| `MinMaxNormalizer` | Both bounds scaled with the min and max over all bounds | Yes |
+| `ZScoreNormalizer` | Both bounds mapped to `(x − mean) / std`, with mean and std of the midpoints | Yes |
+| `RobustQuantileNormalizer` | Quantile-based scaling | See its docstring |
+| `MidpointWidthNormalizer` | Midpoints and widths min-max scaled separately | No |
+
+`MinMaxNormalizer` and `ZScoreNormalizer` apply the same affine map to both bounds, so Jaccard, Dice, bidirectional and Hedjazi similarities are exactly the same before and after normalization. `MidpointWidthNormalizer` changes how much intervals overlap; avoid it when clustering with a similarity.
+
+### Distances and similarities (`metric` module)
+
+Distances (`DISTANCE_FUNCTIONS`): `"hausdorff"`, `"euclidean"`, `"manhattan"`, `"chebyshev"`, `"cosine"`.
+Similarities in [0, 1] (`SIMILARITY_FUNCTIONS`): `"jaccard"`, `"dice"`, `"bidirectional_min"`, `"bidirectional_prod"`, `"hedjazi"`.
+
+Each function accepts one interval `[lower, upper]`, one sample of shape `(n_dims, 2)`, or a batch of shape `(n_samples, n_dims, 2)` for each argument. It returns a scalar for two samples, a vector if one argument is a batch, and a matrix if both are.
+
+```python
+from interClusLib.metric import DISTANCE_FUNCTIONS, SIMILARITY_FUNCTIONS
+from interClusLib.metric import pairwise_distance, pairwise_similarity, cross_distance
+
+hausdorff = DISTANCE_FUNCTIONS["hausdorff"]
+jaccard = SIMILARITY_FUNCTIONS["jaccard"]
+
+d = hausdorff(X[0], X[1])                 # scalar
+s = jaccard(X[0], X)                      # vector, one value per sample
+
+D = pairwise_distance(X, metric="euclidean")         # (n_samples, n_samples)
+S = pairwise_similarity(X, metric="hedjazi")         # (n_samples, n_samples)
+C = cross_distance(X, kmeans.centroids_, metric="hausdorff")   # (n_samples, n_clusters)
+```
+
+Similarities are computed per dimension and averaged over dimensions. Two identical degenerate intervals (points) have similarity 1.
+
+### Evaluation indices (`evaluation` module)
+
+```python
+from interClusLib.evaluation import silhouette_score, davies_bouldin_index, EVALUATION
+
+sil = silhouette_score(X, kmeans.labels_, metric="euclidean")
+db = davies_bouldin_index(X, kmeans.labels_, kmeans.centroids_, metric="euclidean")
+
+# The same functions by name
+ch = EVALUATION["calinski_harabasz"](data=X, labels=kmeans.labels_, centers=kmeans.centroids_, metric="euclidean")
+```
+
+`metric` accepts the same names as `distance_func`, or a callable together with `is_similarity`. Similarities are converted to distances as `1 − similarity`.
+
+### Choosing the number of clusters (`cluster_number_analysis` module)
+
+```python
+from interClusLib.cluster_number_analysis import ElbowMethod, LMethod, GapStatistic
+
+# Elbow method: point of maximum curvature of the distortion curve
+elbow = ElbowMethod(min_clusters=2, max_clusters=10)
+optimal_k_elbow = elbow.evaluate(metric_results["distortion"])
+
+# L method
 l_method = LMethod(min_clusters=2, max_clusters=10)
-optimal_k_l = l_method.evaluate(metric_results['distortion'])
+optimal_k_l = l_method.evaluate(metric_results["distortion"])
 
-print(f"Optimal k suggested by Elbow Method: {optimal_k_elbow}")
-print(f"Optimal k suggested by Gap Statistic: {optimal_k_gap}")
-print(f"Optimal k suggested by L Method: {optimal_k_l}")
+# Gap statistic (Tibshirani et al., 2001). It re-clusters the data and random reference data,
+# so it needs the raw data and a clustering function (data, k) -> (labels, centers).
+gap = GapStatistic(min_clusters=2, max_clusters=10, n_refs=10, random_state=0)
+optimal_k_gap = gap.evaluate(
+    eval_data=metric_results["distortion"],   # only its k values are used
+    raw_data=X,
+    cluster_func=kmeans.cluster_and_return,
+)
+
+print(f"Elbow: {optimal_k_elbow}, L method: {optimal_k_l}, Gap statistic: {optimal_k_gap}")
+fig = elbow.plot()
 ```
 
-### Distance and Similarity Functions (`metric` module)
+### Visualization (`visualization` module)
+
+All `visualize` methods are class methods and return the matplotlib figure and axes.
 
 ```python
-from interClusLib.metric import euclidean_distance, manhattan_distance
+from interClusLib.visualization import Interval2d, Interval3d, IntervalRadarChart, Dendrogram
+from interClusLib.visualization.HeatMap import HeatMap
 
-# Calculate Euclidean distance between two samples
-dist_euclidean = euclidean_distance(sample1, sample2)
+fig, ax = Interval2d.visualize(intervals=X[:, :2], labels=kmeans.labels_, centroids=kmeans.centroids_[:, :2])
+fig, ax = Interval3d.visualize(intervals=X, labels=kmeans.labels_, centroids=kmeans.centroids_)   # first 3 dims
+fig, ax = IntervalRadarChart.visualize(intervals=X, labels=kmeans.labels_, centroids=kmeans.centroids_)
 
-# Calculate Manhattan distance
-dist_manhattan = manhattan_distance(sample1, sample2)
-```
+# Dendrogram of a fitted agglomerative model
+fig, ax, dendro = Dendrogram.visualize(agg.get_dendrogram_data(), truncate_mode="level", p=4)
 
-### Visualization Tools (`visualization` module)
-
-```python
-from interClusLib.visualization import HeatMap, Dendrogram, Interval2d, IntervalRadarChart
-
-# Visualize hierarchical clustering with dendrogram
-dendrogram = Dendrogram()
-dendrogram.visualize(linkage_matrix, labels=sample_names)
-
-# 2D interval data visualization
-plotter_2d = Interval2d()
-plotter_2d.visualize(interval_data, labels=labels, features=['temp_min', 'temp_max'])
-
-# Radar chart visualization
-radar = IntervalRadarChart()
-radar.visualize(cluster_centers, feature_names=feature_names)
+# Heat map of a distance matrix
+HeatMap.draw_heat_map(pairwise_distance(X[:50], metric="hausdorff"))
 ```
 
 ## Examples
 
-INTERCLUSLIB provides several example Jupyter notebooks to help users get started:
+The `examples` directory contains Jupyter notebooks:
 
-- `example_import.ipynb`: Data import and basic usage
-- `example_kmeans.ipynb`: Detailed tutorial on Interval K-Means clustering
-- `example_hierarchical.ipynb`: Hierarchical clustering analysis
-- `evaluation.ipynb`: Comparison of clustering evaluation methods
+- `example_kmeans.ipynb`: preprocessing, Interval K-Means, evaluation indices and choosing k
+- `example_fuzzycmeans.ipynb`: Interval Fuzzy C-Means
+- `example_hierarchical.ipynb`: agglomerative clustering, dendrograms and plots
 
-Additionally, the `examples` directory contains sample datasets:
+and data sets:
 
-- `ChinaTemp.csv`: Temperature interval data for various regions in China
-- Other sample data files
-
-## API Documentation
-
-Complete API documentation is available at [https://intercluslib.readthedocs.io/](https://intercluslib.readthedocs.io/).
+- `ChinaModified.csv`: seasonal temperature intervals for Chinese weather stations, in the `<feature>_lower` / `<feature>_upper` format, with some inverted intervals and missing values added to demonstrate preprocessing
+- `ChinaTemp.csv`: the original temperature data, with columns named `LB_T1` / `UB_T1`, ...; rename them to `T1_lower` / `T1_upper`, ... before loading it with `IntervalData`
 
 ## Project Structure
 
 ```
-INTERCLUSLIB/
-├── examples/                    # Example notebooks and datasets
-├── intercluslib/                # Main package
+InterClusLib/
+├── examples/                    # Example notebooks and data sets
+├── interClusLib/                # Main package
 │   ├── clustering/              # Clustering algorithms
-│   ├── evaluation/              # Evaluation methods
-│   ├── cluster_number_analysis/ # Evaluation methods
-│   ├── metric/                  # Metrics and distance Measures
-│   ├── preprocessing/           # Preprocessing tools
-│   ├── visualization/          # Visualization tools
-│   └── IntervalData,py          # Interval Data structure
+│   ├── cluster_number_analysis/ # Elbow method, L method, Gap statistic
+│   ├── evaluation/              # Evaluation indices
+│   ├── metric/                  # Distances and similarities
+│   ├── preprocessing/           # Inverted intervals, missing values, normalization
+│   ├── visualization/           # Plots
+│   └── IntervalData.py          # Interval data structure
 ├── tests/                       # Unit tests
-├── docs/                        # Documentation
 ├── setup.py                     # Installation script
-├── README.md                    # Project overview
-└── LICENSE                      # License file
+├── README.md
+└── LICENSE
 ```
 
-### Development Environment Setup
+## Running Tests
 
 ```bash
-# Clone the repository
-git clone https://github.com/username/intercluslib.git
-cd intercluslib
-
-# Create a virtual environment
-python -m venv venv
-source venv/bin/activate  # On Windows, use venv\Scripts\activate
-
-# Install development dependencies
-pip install -e ".[dev]"
-```
-
-### Running Tests
-
-```bash
-# Run all tests
+pip install pytest
 pytest
-
-# Run specific test module
-pytest tests/test_clustering.py
-
-# Generate test coverage report
-pytest --cov=intercluslib
 ```
 
 ## License
@@ -316,17 +343,16 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## Contact
 
-- Project Maintainer: [Jiashu CHEN]()
-- Project Homepage: [GitHub](https://github.com/hchaenc/InterClusLib)
-- Documentation: [ReadTheDocs](https://intercluslib.readthedocs.io/)
-- Issue Reporting: [IntervalClusLib Issues](https://github.com/hchaenc/InterClusLib/issues)
+- Project maintainer: Jiashu CHEN
+- Project homepage: [GitHub](https://github.com/hchaenc/InterClusLib)
+- Issues: [InterClusLib Issues](https://github.com/hchaenc/InterClusLib/issues)
+
+## References
+
+- de Carvalho, F. A. T. (2007). Fuzzy c-means clustering methods for symbolic interval data. *Pattern Recognition Letters*, 28(4), 423–437.
+- Tibshirani, R., Walther, G., & Hastie, T. (2001). Estimating the number of clusters in a data set via the gap statistic. *Journal of the Royal Statistical Society: Series B*, 63(2), 411–423.
+- Rousseeuw, P. J. (1987). Silhouettes: A graphical aid to the interpretation and validation of cluster analysis. *Journal of Computational and Applied Mathematics*, 20, 53–65.
 
 ## Acknowledgements
 
-We would like to thank all developers and researchers who have contributed to this project. Special thanks to the following open-source projects that have provided significant support for INTERCLUSLIB:
-
-- NumPy
-- pandas
-- scikit-learn
-- matplotlib
-- SciPy
+InterClusLib builds on NumPy, pandas, SciPy, scikit-learn, matplotlib and seaborn.

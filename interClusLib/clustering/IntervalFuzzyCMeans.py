@@ -34,6 +34,13 @@ class IntervalFuzzyCMeans(AbstractIntervalClustering):
         Whether custom function is similarity (True) or distance (False).
     random_state : int, default=None
         Random seed for reproducible results.
+
+    Notes
+    -----
+    Cluster centers are always updated as the membership-weighted mean of the lower bounds and of the upper bounds.
+    That is the exact minimizer only for ``distance_func='euclidean'``. With other distances or with
+    similarities, samples are assigned using the chosen measure but the center update is an
+    approximation, and the objective can increase between iterations.
     """
 
     def __init__(self,

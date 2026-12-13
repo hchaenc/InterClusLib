@@ -27,6 +27,13 @@ class IntervalKMeans(AbstractIntervalClustering):
         Number of time the k-means algorithm will be run with different centroid seeds.
     random_state : int or RandomState, default=42
         Random seed or RandomState for initialization.
+
+    Notes
+    -----
+    Cluster centers are always updated as the mean of the lower bounds and of the upper bounds.
+    That is the exact minimizer only for ``distance_func='euclidean'``. With other distances or with
+    similarities, samples are assigned using the chosen measure but the center update is an
+    approximation, and the objective can increase between iterations.
     """
 
     def __init__(self, n_clusters=3, max_iter=100, tol=1e-4, distance_func='euclidean', 
