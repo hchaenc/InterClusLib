@@ -4,7 +4,7 @@ InterClusLib is a Python library for clustering and visualizing interval-valued 
 
 ## Features
 
-- Clustering algorithms for interval data: K-Means (with exact centers for Euclidean, Hausdorff and Manhattan distances), K-Medoids, Fuzzy C-Means (with optional adaptive weights), Gaussian model-based clustering, spectral clustering and agglomerative hierarchical clustering
+- Clustering algorithms for interval data: K-Means (with exact centers for Euclidean, Hausdorff and Manhattan distances), K-Medoids, Fuzzy C-Means (with optional adaptive weights), Gaussian model-based clustering, spectral clustering, self-organizing maps and agglomerative hierarchical clustering
 - Preprocessing: handling of inverted intervals (lower > upper), missing-value imputation, normalization
 - Interval distances (Hausdorff, Euclidean, Manhattan, Chebyshev, cosine) and similarities (Jaccard, Dice, bidirectional, Hedjazi)
 - Evaluation indices: distortion, silhouette, Calinski-Harabasz, Davies-Bouldin, Dunn
@@ -195,6 +195,44 @@ print(spec.labels_)
 
 The affinity matrix is the similarity itself for a similarity measure, or a Gaussian kernel of the distance for a distance measure, with the local scaling of Zelnik-Manor & Perona (2004) by default (`n_neighbors=7`) or a global kernel `exp(−gamma·d²)` if `gamma` is given. The clustering itself is scikit-learn's `SpectralClustering` with a precomputed affinity. Spectral clustering can find non-convex clusters (for example nested rings) that K-Means, K-Medoids and the Gaussian mixture cannot. It has no centers and no `predict`; `centroids_` holds the mean bounds of each cluster for use with the evaluation indices and plots. With Jaccard or Dice, intervals that do not overlap get affinity 0, which can disconnect the graph; Hedjazi or a distance avoids this. Spectral clustering of interval-valued symbolic data is studied by Pełka & Dudek (2015) and Pełka (2016); the evidence there is limited and mixed (Pełka 2016 found ensemble clustering more stable).
 
+#### Self-organizing map
+
+```python
+from interClusLib.clustering import IntervalSOM
+
+som = IntervalSOM(grid=(6, 8), distance_func="hausdorff", topology="hexagonal", random_state=0).fit(X)
+som.labels_                 # node of each sample (row-major index into the grid)
+som.centroids_              # node prototypes, shape (48, n_dims, 2)
+som.hits_                   # samples per node
+som.quantization_error_, som.topographic_error_
+som.u_matrix()              # mean distance of each prototype to its neighbors
+```
+
+The batch SOM of de Carvalho, Bertrand & Simões (2016), without their adaptive variable weights. It minimizes Σᵢ Σₛ K_T(δ(f(xᵢ), s)) d(xᵢ, wₛ), where f(xᵢ) is the sample's node, δ the distance between two nodes on the grid and K_T(δ) = exp(−δ²/2T²) the neighborhood kernel. The temperature T decreases from `T_max` to `T_min`. As T approaches 0, the method becomes K-Means with an exact center. The prototype update is exact for three distances:
+
+| `distance_func` | d in the objective | Prototype |
+|---|---|---|
+| `euclidean` | squared Euclidean distance of the bounds | kernel-weighted mean bounds |
+| `manhattan` | L1 distance of the bounds | kernel-weighted median bounds |
+| `hausdorff` | Hausdorff distance (L1 on midpoint, half-width) | kernel-weighted median midpoint ± median half-width |
+
+Any other distance, any similarity or a callable uses the dissimilarity SOM (Kohonen & Somervuo 1998; El Golli, Conan-Guez & Rossi 2004). There every prototype is a training sample, which needs the full n × n distance matrix. `method="medoid"` forces this for any distance.
+
+Two choices are this library's own:
+
+- **Normalized kernel.** Each row of the kernel matrix is scaled to sum to 1 (`normalize_kernel=True`). With the unscaled kernel, border and corner nodes win the assignment for many samples. In our tests with median and medoid prototypes on uniformly spread data, up to 60 of the 64 nodes of an 8 × 8 map stayed empty.
+- **Defaults.** The other defaults are `T_max` = half of the largest grid distance, `T_min=0.3`, 30 temperature steps and a PCA initialization.
+
+What the tests check:
+
+- At a fixed temperature, the objective never increases. This holds for every distance and for the medoid version.
+- As T → 0, the fixed points are those of K-Means with the same distance.
+- On intervals generated from a two-dimensional latent variable, the node positions explain over 97% of the variance of the latent values for the three batch distances, and over 90% for Hedjazi.
+
+Similarities that saturate give a much weaker order. With `jaccard`, every pair of non-overlapping intervals is at distance 1; in the same test the node positions explained about 55%.
+
+SOM nodes are not clusters: a map usually has many more nodes than the data has groups. Groups show up as regions of the U-matrix, separated by borders with large values (see the plots below).
+
 #### Interval agglomerative clustering
 
 ```python
@@ -221,6 +259,7 @@ Whether an algorithm's center update is exact depends on the measure:
 | Fuzzy C-Means | `euclidean` | membership-weighted mean bounds | weighted sum of squared distances |
 | Gaussian mixture | (no distance) | component mean of MidPoint / LogRange | likelihood |
 | Spectral clustering | (no centers) | mean bounds, descriptive only | — |
+| SOM | `euclidean` / `manhattan`, `hausdorff` / others | kernel-weighted mean / weighted median / a sample | kernel-weighted sum of (squared) distances |
 
 With `center="auto"`, K-Means picks the exact center for `euclidean`, `hausdorff` and `manhattan`. In every other combination (K-Means or Fuzzy C-Means with a similarity, for example) the mean center is an approximation: the assignment step uses the chosen measure, but the center does not optimize it, and the objective can increase between iterations. Use K-Medoids when an exact method is needed with a similarity. Agglomerative clustering does not use centers to build the tree (its `centroids_` are only used by `predict`).
 
@@ -366,7 +405,7 @@ All `visualize` methods are class methods and return the matplotlib figure and a
 
 ```python
 from interClusLib.visualization import Interval2d, Interval3d, IntervalRadarChart, Dendrogram
-from interClusLib.visualization import IntervalMidpointWidth, FuzzyMembershipPlot
+from interClusLib.visualization import IntervalMidpointWidth, FuzzyMembershipPlot, IntervalSOMPlot
 from interClusLib.visualization.HeatMap import HeatMap
 
 fig, ax = Interval2d.visualize(intervals=X[:, :2], labels=kmeans.labels_, centroids=kmeans.centroids_[:, :2])
@@ -379,6 +418,11 @@ fig, axes = IntervalMidpointWidth.visualize(intervals=X, labels=kmeans.labels_, 
 
 # Memberships of a fitted Fuzzy C-Means model; samples with highest membership < threshold are marked
 fig, ax, order = FuzzyMembershipPlot.visualize(fcm, threshold=0.6)
+
+# Self-organizing map: U-matrix (dark = border between groups, numbers = samples per node),
+# and every node's prototype as one bar per feature, scaled to the data range
+fig, ax = IntervalSOMPlot.u_matrix(som)
+fig, ax = IntervalSOMPlot.prototypes(som, feature_names=data.features)
 
 # Dendrogram of a fitted agglomerative model
 fig, ax, dendro = Dendrogram.visualize(agg.get_dendrogram_data(), truncate_mode="level", p=4)
@@ -457,6 +501,9 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 - Zelnik-Manor, L., & Perona, P. (2004). Self-tuning spectral clustering. *Advances in Neural Information Processing Systems*, 17.
 - von Luxburg, U. (2007). A tutorial on spectral clustering. *Statistics and Computing*, 17(4), 395–416.
 - Pełka, M., & Dudek, A. (2015). Fuzzy spectral clustering for interval-valued data. *Statistics in Transition new series*, 16(3), 301–319.
+- de Carvalho, F. A. T., Bertrand, P., & Simões, E. C. (2016). Batch SOM algorithms for interval-valued data with automatic weighting of the variables. *Neurocomputing*, 182.
+- Kohonen, T., & Somervuo, P. (1998). Self-organizing maps of symbol strings. *Neurocomputing*, 21, 19–30.
+- El Golli, A., Conan-Guez, B., & Rossi, F. (2004). A self-organizing map for dissimilarity data. In *Classification, Clustering, and Data Mining Applications* (IFCS 2004). Springer.
 - Pełka, M. (2016). A comparison study for spectral, ensemble and spectral-mean shift clustering approaches for interval-valued symbolic data. In A. Wilhelm & H. Kestler (Eds.), *Analysis of Large and Complex Data*. Springer.
 - Kaufman, L., & Rousseeuw, P. J. (1990). *Finding Groups in Data: An Introduction to Cluster Analysis*. Wiley.
 
